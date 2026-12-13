@@ -165,7 +165,7 @@ function persist() {
     return false;
   }
 }
-function record(site, result, via = '') {
+function record(site, result, via = '', profile = null) {
   const now = chinaTime();
   const day = dayKey(now);
   const period = periodKey(site, now);
@@ -183,8 +183,9 @@ function record(site, result, via = '') {
   }
   const time = pad(now.getUTCHours()) + ':' + pad(now.getUTCMinutes());
   const previous = data.history.find(e => e.day === day && e.url === site.url && (e.period || e.day) === period);
-  if (!previous || previous.result !== result || (previous.via || '') !== via) {
-    data.history.unshift({ day, time, name: site.name, url: site.url, result, via, period });
+  if (profile || !previous || previous.result !== result || (previous.via || '') !== via) {
+    data.history.unshift({ day, time, name: profile ? site.name + ' · ' + profile.name : site.name,
+      profileId: profile ? profile.id : undefined, url: site.url, result, via, period });
     data.history.length = Math.min(500, data.history.length);
   }
   persist();
@@ -222,7 +223,7 @@ function render() {
   }
   $('results').hidden = Boolean(job) || all || !total || data.batchDay !== displayedDay;
   $('pendingCount').textContent = (total - count) + ' 个站点待处理';
-  for (const id of ['history', 'add', 'auto', 'balances']) $(id).disabled = Boolean(job);
+  for (const id of ['history', 'add', 'auto', 'balances', 'aiCenter']) $(id).disabled = Boolean(job);
   $('balances').hidden = false;
 
   const list = $('rows');
@@ -270,7 +271,9 @@ function render() {
       const quota = button('查本站额度', 'agent-quota', () => run([site], 'balanceView'));
       quota.prepend(icon('wallet'));
       setup.disabled = quota.disabled = Boolean(job);
-      tools.append(setup, quota);
+      const profiles = button('多账号', 'agent-profiles', () => Studio.accounts(site));
+      profiles.disabled = Boolean(job);
+      tools.append(profiles, setup, quota);
       if (enrolled(site)) tools.append(node('span', 'agent-state', agent === 'blocked' ? '已暂停' : '已开启'));
       row.append(tools);
     }
@@ -324,6 +327,7 @@ function renderWeek(now) {
 function sheet(title, ...items) {
   $('sheetTitle').textContent = title;
   const content = $('body');
+  delete content.dataset.config;
   content.textContent = '';
   content.append(...items);
   document.body.classList.add('modal');
@@ -432,6 +436,7 @@ function balanceSheet() {
 
 window.accountChanged = function (page = agentPages[0]) {
   syncAccount();
+  if (window.Studio) Studio.syncVault(true);
   const site = data.sites.find(s => agentPage(s) === page);
   if (site && !complete(site)) {
     site.lastDay = site.last = '';
@@ -462,7 +467,9 @@ function manage(site) {
     button('编辑站点', 'option', () => edit(site))
   ];
   if (agentEntry(site)) {
-    options.splice(1, 0, button(enrolled(site) ? '管理自动重登' : '开启自动重登', 'option account', () => configureAgent(site)),
+    options.splice(1, 0, button('多账号管理', 'option account', () => Studio.accounts(site)),
+      button('AI 连通测试', 'option', () => Studio.open(null, agentPage(site))),
+      button(enrolled(site) ? '管理自动重登' : '开启自动重登', 'option account', () => configureAgent(site)),
       button('选择 AgentRouter 地址', 'option', () => chooseAgent(site)));
   } else if (!site.label && (flowEntry(site) || presets.slice(0, 4).some(p => p.url === site.url))) {
     options.splice(1, 0, node('p', 'help', '一键签到时优先使用站点接口，接口不可用时尝试网页。提交后只核对结果。'));
@@ -482,6 +489,7 @@ function manage(site) {
   }
   if (complete(site) && ['manual', 'relogin'].includes(site.outcome)) {
     options.push(button('撤销今天的手动记录', 'option', () => {
+      if (site.outcome === 'relogin') Studio.undoLogins(site);
       site.signed = '';
       site.last = '';
       data.history = data.history.filter(e => !((e.period || e.day) === periodKey(site) && e.url === site.url && e.result === site.outcome));
@@ -655,7 +663,7 @@ function resultSheet() {
   sheet('签到结果', ...rows);
 }
 
-function run(sites, mode) {
+function run(sites, mode, profile = null) {
   if (job || !sites.length) return;
   closeSheet();
   $('toast').hidden = true;
@@ -668,7 +676,7 @@ function run(sites, mode) {
   syncAccount();
   const queue = sites.filter(s => !silent || ((!needsRelogin(s) || canRelogin(s)) &&
     !awaitingReceipt(s) && statusFor(s) !== 'limited'));
-  job = { queue, mode, total: queue.length, active: new Map(), periods: new Map(),
+  job = { queue, mode, profile, total: queue.length, active: new Map(), periods: new Map(),
     limit: silent || mode === 'balance' ? 3 : 1 };
   next();
 }
@@ -682,7 +690,7 @@ function next() {
     job.periods.set(id, periodKey(site));
     try {
       window.Shiqian.start(JSON.stringify({
-        id, mode: job.mode, url: agentPage(site) || site.url, label: agentEntry(site) ? '' : site.label, name: site.name,
+        id, mode: job.mode, url: agentPage(site) || site.url, label: agentEntry(site) ? '' : site.label, name: job.profile ? job.profile.name + ' · ' + job.profile.method : site.name,
         autoLogin: ['batch', 'auto'].includes(job.mode) && canRelogin(site),
         checkOnly: balanceMode(job.mode) || awaitingReceipt(site)
       }));
@@ -694,10 +702,11 @@ function next() {
     }
   }
   if (job.active.size) return render();
-  const mode = job.mode;
+  const { mode, profile, reading } = job;
   job = null;
   render();
-  if (balanceMode(mode)) balanceSheet();
+  if (profile) Studio.finish(profile, reading);
+  else if (balanceMode(mode)) balanceSheet();
   else if (mode !== 'single') resultSheet();
 }
 
@@ -707,6 +716,7 @@ window.stopRun = function () {
   job = null;
   window.Shiqian.cancel();
   syncAccount();
+  if (stopped.profile) { render(); Studio.finish(stopped.profile); return; }
   if (balanceMode(stopped.mode)) {
     render();
     balanceSheet();
@@ -745,6 +755,7 @@ window.siteResult = function (id, result, method, snapshot) {
   job.active.delete(id);
   if (balanceMode(job.mode)) {
     saveBalance(site, snapshot, result);
+    if (job.profile && result === 'balance' && !site.balanceIssue) job.reading = site.balance;
     persist();
     next();
     return;
@@ -762,7 +773,8 @@ window.siteResult = function (id, result, method, snapshot) {
   if (result !== 'skip' && !Object.prototype.hasOwnProperty.call(labels, result)) result = 'failed';
   if (result === 'skip' && awaitingReceipt(site) && !requiresLogin(statusFor(site))) result = 'unconfirmed';
   if (result !== 'skip') {
-    record(site, result, via);
+    if (agentEntry(site) && window.Studio) Studio.recordLogin(job.profile, site, result, via);
+    record(site, result, via, job.profile);
     if (job.mode === 'single') toast(site.name + ' · ' + receipt(result, via));
   }
   next();
@@ -792,7 +804,72 @@ window.onForeground = function () {
   syncAccount();
   refreshClock();
   autoRun();
+  if (window.Shiqian && Shiqian.updateApp) Shiqian.updateApp('startup');
 };
+
+// Only the local dashboard receives this bridge. Release notes are plain text.
+if (window.Shiqian && Shiqian.updateApp) {
+  let update;
+  const send = action => Shiqian.updateApp(action);
+  const idle = () => !job && !(window.Studio && Studio.busy());
+  window.installWhenIdle = () => {
+    if (idle() && $('shade').hidden && !document.hidden && window.scrollY < 8) send('idleInstall');
+  };
+  function updateSheet() {
+    const u = update;
+    const busy = ['checking', 'downloading', 'installing'].includes(u.state);
+    const rows = [node('strong', '', '当前版本 v' + u.current),
+      node('p', 'help', '更新来源　GitHub · sstxww/shiqian')];
+    if (u.message) rows.push(node('p', u.state === 'error' ? 'error' : 'help', u.message));
+    if (u.state === 'downloading') {
+      const meter = node('progress', 'ai-meter');
+      meter.max = 100;
+      meter.value = u.progress;
+      rows.push(meter);
+    }
+    if (u.notes) rows.push(node('p', 'upgrade-notes', u.notes));
+    if (u.state === 'ready') {
+      rows.push(button(u.allowed ? '安装 v' + u.version : '允许安装并更新', 'primary', () => {
+        if (!idle()) return toast('请等待签到或 AI 测试结束');
+        send('install');
+      }));
+    }
+    const check = button(busy ? (u.state === 'downloading' ? '正在下载 ' + u.progress + '%' : u.message) :
+      '检查更新', u.state === 'ready' ? 'option account' : 'primary', () => send('check'));
+    check.disabled = busy;
+    rows.push(check);
+    if (u.last) rows.push(node('p', 'help', '上次成功检查　' + new Date(u.last).toLocaleString('zh-CN', { hour12: false })));
+    function choice(text, checked, on, off) {
+      const label = node('label', 'upgrade-choice');
+      const box = node('input');
+      box.type = 'checkbox';
+      box.checked = checked;
+      box.disabled = busy;
+      box.onchange = () => send(box.checked ? on : off);
+      label.append(box, text);
+      rows.push(label);
+    }
+    choice('自动检查并下载新版', u.enabled, 'enable', 'disable');
+    rows.push(node('p', 'help', '打开或返回拾签时检查正式版，间隔 6 小时。下载可能使用移动数据。'));
+    if (u.enabled && u.supported) {
+      choice('允许自动安装', u.auto, 'automatic', 'confirm');
+      rows.push(node('p', 'help', '仅在首页空闲时尝试。更新会关闭拾签，系统可能仍需你确认。'));
+      if (u.auto && !u.allowed) rows.push(button('前往系统允许安装应用', 'option account', () => send('permission')));
+    } else if (!u.supported) rows.push(node('p', 'help', '当前系统需要手动确认安装。'));
+    sheet('版本更新', ...rows);
+    rows[0].id = 'installedVersion';
+  }
+  window.updateStatus = u => {
+    update = u;
+    $('updates').hidden = false;
+    $('updateInfo').textContent = 'v' + u.current + ' · ' + (u.message || (u.enabled ? '自动检查已开启' : '手动检查'));
+    $('updateBanner').hidden = u.state !== 'ready';
+    $('updateBanner').textContent = '拾签 v' + u.version + ' 已下载，查看更新　›';
+    if ($('installedVersion')) updateSheet();
+  };
+  $('updates').onclick = $('updateBanner').onclick = updateSheet;
+  send('startup');
+}
 $('batch').onclick = () => {
   if (!data.sites.length) return addSheet();
   const todo = data.sites.filter(s => !complete(s));

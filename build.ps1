@@ -5,6 +5,9 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not $JavaRoot) { $JavaRoot = 'C:\Program Files\Java\jdk-21' }
+if (!$PSBoundParameters.ContainsKey('SdkRoot') -and !(Test-Path -LiteralPath $SdkRoot)) {
+    $SdkRoot = Join-Path $env:LOCALAPPDATA 'Android/Sdk'
+}
 $tools = Join-Path $SdkRoot 'build-tools/36.0.0'
 $framework = Join-Path $SdkRoot 'platforms/android-36/android.jar'
 $java = Join-Path $JavaRoot 'bin/java.exe'
@@ -26,7 +29,7 @@ $sourceFiles = @(Get-ChildItem -Path "$main/java" -Recurse -Filter *.java | ForE
 $manifest = "$main/AndroidManifest.xml"
 $version = ([xml](Get-Content -LiteralPath $manifest -Raw -Encoding UTF8)).manifest.versionName
 New-Item -ItemType Directory -Path "$work/classes", "$work/dex", $out, $keyDir -Force | Out-Null
-foreach ($asset in @('index.html', 'dashboard.js', 'style.css', 'checkin.js', 'direct.js', 'balance.js', 'art.js')) {
+foreach ($asset in @('index.html', 'dashboard.js', 'studio.js', 'style.css', 'checkin.js', 'direct.js', 'balance.js', 'art.js')) {
     if (-not (Test-Path -LiteralPath "$main/assets/$asset")) { throw "Missing asset: $asset" }
 }
 # The Windows AAPT2 executable expects relative paths when the project folder contains Chinese characters.

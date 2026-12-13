@@ -18,6 +18,10 @@ import android.widget.FrameLayout;
 
 import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.net.URL;
+import java.security.cert.Certificate;
+import javax.net.ssl.HttpsURLConnection;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -53,6 +57,8 @@ public final class OfflineChecks extends Instrumentation {
             await("typeof window.siteSubmitted === 'function' && window.Shiqian.agentState()==='off'", "dashboard");
             testAccount(ctx);
             testResults();
+            testUpdates(ctx);
+            testAi(ctx);
             testApi();
             testFlow(true);
             testFlow(false);
@@ -117,6 +123,161 @@ public final class OfflineChecks extends Instrumentation {
         check("used".equals(account.state()) && !account.reserve(AgentAccount.ALT_PAGE), "daily limit after change");
         check(MainActivity.supportsBalance(AgentAccount.ALT_PAGE), "alternate quota path");
         check(account.forget(AgentAccount.ALT_PAGE), "forget alternate");
+    }
+    private void testUpdates(Context ctx) throws Exception {
+        await("!$('updates').hidden && typeof window.updateStatus === 'function'", "update bridge");
+        js("$('updates').click()");
+        await("!!$('installedVersion')", "update panel");
+        js("closeSheet()");
+        check(GitHubRelease.newer("1.10.0", "1.9.9"), "numeric version ordering");
+        check(!GitHubRelease.newer("1.4.0", "1.4.1"), "older version");
+        String name = "Shiqian-1.10.0.apk";
+        JSONObject asset = new JSONObject().put("name", name).put("state", "uploaded").put("size", 3)
+                .put("digest", "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+                .put("browser_download_url", GitHubRelease.SITE + "v1.10.0/" + name);
+        JSONObject json = new JSONObject().put("tag_name", "v1.10.0").put("draft", false)
+                .put("prerelease", false).put("assets", new org.json.JSONArray().put(asset));
+        GitHubRelease release = GitHubRelease.parse(json, "1.4.1");
+        check(GitHubRelease.parse(json, "1.10.0") == null, "current release");
+        check(GitHubRelease.parse(new JSONObject(release.metadata()), "1.4.1").url.equals(release.url), "cached update");
+        check(GitHubRelease.allowed(new URL("https://release-assets.githubusercontent.com/github-production-release-asset/1")),
+                "GitHub asset host");
+        check(!GitHubRelease.allowed(new URL("https://example.org/file.apk")), "unexpected download host");
+        check(!GitHubRelease.allowed(new URL("http://release-assets.githubusercontent.com/file.apk")), "HTTPS only");
+        for (String key : new String[]{"draft", "prerelease"}) {
+            try {
+                GitHubRelease.parse(json.put(key, true), "1.4.1");
+                throw new AssertionError(key);
+            } catch (GitHubRelease.Invalid expected) { count++; }
+            json.put(key, false);
+        }
+        try {
+            GitHubRelease.parse(json.put("tag_name", "v1.10.0-beta"), "1.4.1");
+            throw new AssertionError("nonstandard tag");
+        } catch (GitHubRelease.Invalid expected) { count++; }
+        json.put("tag_name", "v1.10.0");
+        asset.put("browser_download_url", "https://github.com/other/repo/releases/download/v1.10.0/" + name);
+        try {
+            GitHubRelease.parse(json, "1.4.1");
+            throw new AssertionError("different repository");
+        } catch (GitHubRelease.Invalid expected) { count++; }
+        java.io.File tmp = java.io.File.createTempFile("update-check", ".apk", ctx.getCacheDir());
+        for (String input : new String[]{"abc", "abd", "ab", "abcd"}) {
+            boolean passed = false;
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                release.copy(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)), out, n -> {});
+                passed = true;
+            } catch (GitHubRelease.Invalid expected) { }
+            check(passed == "abc".equals(input), "asset length and SHA-256 " + input);
+        }
+        tmp.delete();
+        android.content.pm.PackageInfo current = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), PackageManager.GET_SIGNATURES);
+        android.content.pm.PackageInfo newer = ctx.getPackageManager().getPackageArchiveInfo(
+                ctx.getApplicationInfo().sourceDir, PackageManager.GET_SIGNATURES);
+        newer.versionName = "1.10.0";
+        current.versionName = "1.4.1";
+        try {
+            release.verify(current, newer);
+            throw new AssertionError("non-increasing version code");
+        } catch (GitHubRelease.Invalid expected) { count++; }
+        newer.versionCode++;
+        release.verify(current, newer);
+        count++;
+        newer.packageName += ".other";
+        try {
+            release.verify(current, newer);
+            throw new AssertionError("different app");
+        } catch (GitHubRelease.Invalid expected) { count++; }
+        newer.packageName = current.packageName;
+        newer.signatures = new android.content.pm.Signature[]{new android.content.pm.Signature(new byte[]{1})};
+        try {
+            release.verify(current, newer);
+            throw new AssertionError("wrong signing certificate");
+        } catch (GitHubRelease.Invalid expected) { count++; }
+    }
+    private void testAi(Context ctx) throws Exception {
+        await("typeof Studio === 'object' && typeof Shiqian.aiRequest === 'function'", "AI bridge and asset");
+        String base = "https://example.invalid/gateway/v1";
+        String id = UUID.randomUUID().toString().replace("-", "");
+        String token = UUID.randomUUID().toString();
+        AiClient ai = (AiClient)field("ai");
+        runOnMainSync(() -> {
+            AlertDialog dialog = ai.editKey(id, base);
+            List<EditText> fields = new ArrayList<>();
+            edits(dialog.getWindow().getDecorView(), fields);
+            fields.get(0).setText(token);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+        });
+        AiVault vault = new AiVault(ctx);
+        check(vault.has(id, base) && token.equals(vault.read(id, base)), "AI native key round trip");
+        check(!ctx.getSharedPreferences("ai_keys", Context.MODE_PRIVATE).getAll().toString().contains(token), "AI encrypted only");
+        check(!vault.has(id, "https://example.invalid/v1") && !vault.has(id, "https://different.invalid/v1"), "AI endpoint binding");
+        check(!js("JSON.stringify(localStorage)").contains(token), "AI no key in dashboard storage");
+        testAiTransport(id, base, token);
+        check(vault.remove(id) && !vault.has(id, base), "AI key deletion");
+        check(!AiProtocol.validBase("http://example.invalid/v1") && !AiProtocol.validBase("https://me@example.invalid/v1")
+              && !AiProtocol.validBase(base + "?x=1") && !AiProtocol.validBase(base + "#x"), "AI rejects unsafe base");
+        check("hello".equals(AiProtocol.body("chat", "m", "hello").getJSONArray("messages").getJSONObject(0).getString("content")), "chat body");
+        check("hello".equals(AiProtocol.body("responses", "m", "hello").getString("input")), "responses body");
+        JSONObject chat = AiProtocol.parse("chat", new JSONObject("{choices:[{message:{content:'hi'}}],model:'alias',usage:{total_tokens:8}}"));
+        check("hi".equals(chat.getString("answer")) && "alias".equals(chat.getString("returned"))
+              && chat.getJSONObject("usage").getInt("total_tokens") == 8, "chat and usage");
+        JSONObject response = AiProtocol.parse("responses", new JSONObject("{output:[{type:'reasoning'},{type:'message',content:[{type:'output_text',text:'23'}]}]}"));
+        check("23".equals(response.getString("answer")) && response.optString("returned").isEmpty(), "responses text without model");
+        check(AiProtocol.parse("models", new JSONObject("{data:[{id:'alpha'},{id:'alpha'},{id:'beta'}]}" )).getJSONArray("models").length()==2, "model deduplication");
+        check(AiProtocol.parse("chat", new JSONObject("{choices:[]}")).has("error"), "missing text");
+        check(!AiProtocol.parse("chat", new JSONObject().put("error", token)).toString().contains(token), "no server error echo");
+    }
+    private static final class FixtureConnection extends HttpsURLConnection {
+        final ByteArrayOutputStream sent = new ByteArrayOutputStream();
+        String response;
+        int status = 200;
+        FixtureConnection(URL url) { super(url); }
+        public void connect() { }
+        public void disconnect() { }
+        public boolean usingProxy() { return false; }
+        public String getCipherSuite() { return null; }
+        public Certificate[] getLocalCertificates() { return null; }
+        public Certificate[] getServerCertificates() { return null; }
+        public int getResponseCode() { return status; }
+        public ByteArrayOutputStream getOutputStream() { return sent; }
+        public ByteArrayInputStream getInputStream() {
+            return new ByteArrayInputStream(response.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+    private void testAiTransport(String id, String base, String token) throws Exception {
+        AtomicReference<FixtureConnection> latest = new AtomicReference<>();
+        AiClient client = new AiClient(activity, home, url -> {
+            FixtureConnection conn = new FixtureConnection(url);
+            if (url.getPath().endsWith("/models")) conn.response = "{data:[{id:'offline'}]}";
+            else if (url.getPath().endsWith("/responses")) conn.response = "{output_text:'" + token + "'}";
+            else if (latest.get() != null && latest.get().getURL().getPath().endsWith("/responses")) conn.status = 302;
+            else conn.response = "{choices:[{message:{content:'hi'}}]}";
+            latest.set(conn);
+            return conn;
+        });
+        js("window.originalReceive=Studio.receive;window.replies={};Studio.receive=(i,r)=>replies[i]=r");
+        try {
+            String[] types = {"models", "chat", "responses", "chat"};
+            for (int i = 0; i < types.length; i++) {
+                String payload = new JSONObject().put("seq", i).put("id", id).put("base", base).put("type", types[i])
+                        .put("timeout", 10).put("model", "offline").put("prompt", "hello").toString();
+                runOnMainSync(() -> client.submit(payload));
+                await("Boolean(replies[" + i + "])", "AI transport " + i);
+                FixtureConnection conn = latest.get();
+                check(!conn.getInstanceFollowRedirects() && ("Bearer " + token).equals(conn.getRequestProperty("Authorization")), "AI request headers");
+                if (i == 0) check("GET".equals(conn.getRequestMethod()) && conn.sent.size() == 0 &&
+                    "true".equals(js("replies[0].models[0]==='offline'")), "GET models");
+                if (i == 1) check("POST".equals(conn.getRequestMethod()) && conn.getURL().toString().equals(base + "/chat/completions")
+                    && "true".equals(js("replies[1].answer==='hi' && replies[1].http===200")), "chat reply through bridge");
+                if (i == 2) check(new JSONObject(conn.sent.toString("UTF-8")).getString("input").equals("hello")
+                    && "true".equals(js("!!replies[2].error && !replies[2].answer")) && !js("replies[2]").contains(token), "hide echoed key");
+                if (i == 3) check("true".equals(js("replies[3].http===302 && !!replies[3].error")), "reject redirect");
+            }
+        } finally {
+            runOnMainSync(client::destroy);
+            js("Studio.receive=originalReceive;delete window.replies;delete window.originalReceive");
+        }
     }
     private void testResults() throws Exception {
         JSONObject info = new JSONObject().put("success", true);

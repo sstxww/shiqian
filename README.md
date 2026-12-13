@@ -1,6 +1,40 @@
-# 拾签 1.3.2
+# 拾签 1.4.1
 
-安卓安装包在 [Releases · v1.3.2](https://github.com/WCX0221/shiqian/releases/tag/v1.3.2)（[Shiqian-1.3.2.apk](https://github.com/WCX0221/shiqian/releases/download/v1.3.2/Shiqian-1.3.2.apk)），可从 v1.3.1 覆盖升级。应用标识为 cn.shijian.shiqian，最低 Android 7.0，使用手机的 Android System WebView，仅申请联网权限。升级时直接安装新包，保留原来的应用数据。
+[下载拾签 1.4.1](https://github.com/sstxww/shiqian/releases/download/v1.4.1/Shiqian-1.4.1.apk) · [最新正式版](https://github.com/sstxww/shiqian/releases/latest)
+
+从同签名的 1.3.2 或 1.4.0 升级时，请先手动覆盖安装一次，保留原来的应用数据。应用标识为 `cn.shijian.shiqian`，版本号为 8，最低 Android 7.0，使用手机的 Android System WebView。应用声明联网、请求安装应用和符合系统条件时自动更新自身的权限。
+
+## 版本更新
+
+在首页向下滑，点「每日首开签到」下方的「版本更新」。
+
+- 默认开启「自动检查并下载新版」。打开或返回拾签时检查 [GitHub 最新正式版](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，成功后间隔 6 小时再查。可使用移动数据。关闭后仍可点「检查更新」。应用完全关闭时不会定时唤醒。
+- 下载完成后首页顶部会出现更新提示。点击后可查看发布说明并安装。首次安装可能需要在系统设置中允许拾签安装应用。更新会关闭拾签。
+- Android 12 及以上可选择开启「允许自动安装」，默认关闭。授权后，自动检查下载完成或下次回到首页时，若首页位于顶部、没有弹层、签到和 AI 测试均空闲，拾签会尝试自动安装。[Android 仍可能要求确认](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int))。取消后可在更新页手动重试。旧系统需要手动确认。
+- 检查更新只访问公开的 GitHub 版本信息和安装包，不需要 GitHub 账号。安装包存入应用私有缓存，下载时校验大小和 SHA-256，安装前核对包名、签名、版本名称和递增的版本号。
+
+### 发布后续版本
+
+1. 在 `app/src/main/AndroidManifest.xml` 递增 `versionCode` 和 `versionName`，版本名称使用三段数字。保留本机 `.local/signing`，执行 `.\build.ps1` 构建同签名 APK，并对照上一版检查证书。
+2. 将对应源码推送到 `dev`。在 `sstxww/shiqian` 创建指向该提交的正式 Release，标签为 `vX.Y.Z`，附件为 `Shiqian-X.Y.Z.apk`，标记为 Latest。请勿上传签名文件或离线测试包。
+3. 检查 [公开版本信息](https://api.github.com/repos/sstxww/shiqian/releases/latest) 中附件的文件名及 SHA-256。仅推送代码、草稿和预发布版都不会触发升级。
+
+## AgentRouter 多账号
+
+在首页 AgentRouter 下方点「多账号」→「添加账号」，填昵称并选择 GitHub、LinuxDO 或邮箱 / 用户名。账号按站点域名分组，可编辑昵称和登录方式。原有加密登录资料继续有效，已有的自动重登账号会显示在对应域名下。
+
+- 点账号的「去重登」，在官网核对身份。如需切换，请在站点内退出旧账号，使用对应方式完成登录。回到原域名后点「我已重新登录」并确认。应用会记录该账号最近重登时间和今日状态。奖励以站点实际发放为准，首页仍按站点计数。
+- 每个域名共用一个网页登录状态，保留最后实际登录的账号。「上次网页确认」仅代表上次手动确认。拾签不保存多份网页会话，也不会自动轮换第三方账号。原生自动重登仍只支持一个邮箱或用户名，保留原有每日限制。
+- 点账号的「查额度」会读取当前网页登录账号。核对无误再点「确认保存到此账号」。点「不关联」只更新站点读数。账号的「AI 测试」只列关联配置。删除账号记录会保留历史，并把关联的测试配置转为独立配置。
+
+## AI 连通测试
+
+1. 从首页「AI 连通测试」或站点菜单进入，点「新建测试配置」。每份配置可选关联一个账号，独立保存接口、模型和提示词。填 HTTPS Base URL，例如 `https://example.com/v1`，可包含网关路径，末尾缺少 `/v1` 时会自动补上。超时默认为 60 秒，可设 1–600 秒。并发默认为 2，可设 1–5。
+2. 保存后点「设置 API Key」，核对原生弹窗中的地址并填写密钥。密钥由 Android Keystore 和 AES-GCM 加密，绑定配置和地址。更换地址会清除原密钥、模型缓存与选择。请求不会跟随重定向。只使用自己有权限的接口和模型。
+3. 点「拉取模型」读取 `/v1/models`，或在「选择模型」中手动添加模型 ID。全选、反选和清空作用于搜索结果。模型列表、拉取时间和勾选状态会保留。
+4. 默认勾选 `hello` 和糖果题，可新增、编辑、删除或恢复默认提示词。「单测」对一个模型发送勾选的提示词。「一键测试」会按模型数乘提示词数显示请求量，点击后开始发送。测试可能消耗额度，签到不会自动触发测试。停止后，已发出的请求仍可能计费。
+5. 支持非流式 Chat Completions（`/v1/chat/completions`）和 Responses（`/v1/responses`）。展开结果查看原始回复、请求和返回的模型名、耗时、HTTP 状态与可用的 Token 用量。返回名缺失时显示「未提供」，名称差异只做提示，不能证明后端模型身份。应用不自动评分。单次响应上限为 2 MB。
+6. 可单条重试或重试失败项。为避免把旧提示词发到新地址，仅能对当前地址和协议匹配的记录重试。每份配置在本机独立保留最近 100 条测试记录，可在「测试记录」中清空。提示词和回复按普通应用数据保存，请勿在其中填写密钥或敏感信息。
 
 ## freegg 余额
 
@@ -70,10 +104,13 @@
 - [本机加密设置](app/src/main/java/cn/shijian/shiqian/AgentAccount.java)
 - [签到识别规则](app/src/main/assets/checkin.js)
 - [站点列表、批量管理和历史](app/src/main/assets/dashboard.js)
+- [多账号与 AI 测试界面](app/src/main/assets/studio.js)
+- [版本检查与下载](app/src/main/java/cn/shijian/shiqian/GitHubRelease.java) · [Android 更新安装](app/src/main/java/cn/shijian/shiqian/AppUpdates.java)
+- [原生 AI 请求](app/src/main/java/cn/shijian/shiqian/AiClient.java) · [协议解析](app/src/main/java/cn/shijian/shiqian/AiProtocol.java) · [密钥存储](app/src/main/java/cn/shijian/shiqian/AiVault.java)
 
 ## 构建与验证
 
-Windows 下使用 JDK 21、Android SDK Platform 36 和 Build Tools 36.0.0。项目内已备好编译工具。在项目目录执行以下 PowerShell 命令。
+Windows 下使用 JDK 17 或 21、Android SDK Platform 36 和 Build Tools 36.0.0。设置 `JAVA_HOME`，SDK 默认优先使用 `.local/sdk`，其次使用 `%LOCALAPPDATA%/Android/Sdk`。在项目目录执行以下 PowerShell 命令。
 
 ~~~powershell
 .\build.ps1
@@ -81,6 +118,10 @@ node --test tests/checkin.spec.cjs tests/dashboard.spec.cjs tests/direct.spec.cj
 ~~~
 
 测试依赖 Node.js、Playwright 和 Chrome。升级时请保留本机 .local/signing 文件夹，后续版本需要用相同签名覆盖安装。仅将 dist 中的 APK 传到手机。
+
+1.4.1 通过 64 组 Chrome 离线测试和 85 项 Android 14 离线检查。另在 Android 14 模拟器使用独立签名的测试应用和模拟发布数据，验证安装授权、取消重试、手动确认更新及开启自动安装后重启应用自行更新。
+
+1.4.0 通过 62 组 Chrome 离线测试和 64 项 Android 14 离线检查。测试覆盖账号与额度归属、模型选择与模板保存、并发和取消、重试、100 条历史上限、Keystore、模拟 HTTPS 请求、密钥回显保护和重定向拦截。模拟器由 1.3.2 覆盖安装 1.4.0 后保留了手动记录和首页进度。未使用真实 OAuth 账号或付费 API 验证。
 
 在 Android 14 隔离模拟器中，将 1.3.0 的 AgentRouter 地址改为 `https://ps.air-outer.com` 后，复现了额度列表和重登设置缺失。直接覆盖安装 1.3.1 后，原地址保留，额度列表恢复为七站，首页显示「自动重登设置」和「查本站额度」。此前也验证过从 1.2.0 升级到 1.3.0 时手动添加的 ChatflowsAI 保留原名且没有重复添加。
 
@@ -90,6 +131,6 @@ node --test tests/checkin.spec.cjs tests/dashboard.spec.cjs tests/direct.spec.cj
 
 ~~~powershell
 .\tests\android\Build-Offline.ps1
-# 将构建输出目录下的 dist/Shiqian-1.3.2.apk 安装到临时模拟器后执行
+# 将独立测试构建输出目录下的 dist/Shiqian-1.4.1.apk 安装到临时模拟器后执行
 adb -e shell am instrument -w cn.shijian.shiqian.offline/cn.shijian.shiqian.OfflineChecks
 ~~~

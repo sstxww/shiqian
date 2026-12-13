@@ -17,7 +17,7 @@ async function dashboard(t, width = 390) {
   t.after(() => assert.deepEqual(errors, []));
   await page.route('**/*', route => {
     const url = new URL(route.request().url());
-    if (url.host !== 'appassets.androidplatform.net' || !/^\/(index.html|art.js|style.css|dashboard.js)$/.test(url.pathname)) {
+    if (url.host !== 'appassets.androidplatform.net' || !/^\/(index.html|art.js|style.css|dashboard.js|studio.js)$/.test(url.pathname)) {
       return route.abort();
     }
     return route.fulfill({ path: path.join(source, url.pathname) });
@@ -51,6 +51,269 @@ const foreground = page => page.evaluate(() => window.onForeground());
 
 const alternate = 'https://ps.air-outer.com/login';
 const original = 'https://agentrouter.org/login';
+
+const studioData = page => page.evaluate(() => JSON.parse(localStorage.getItem('shiqian.studio.v1')));
+const press = (page, name) => page.locator('#body').getByRole('button', { name, exact: true }).click({ timeout: 4000 });
+const aiCalls = page => page.evaluate(() => window.aiCalls);
+const respond = (page, index, result) => page.evaluate(([i, r]) => Studio.receive(aiCalls[i].seq, r), [index, result]);
+async function setupAi(page) {
+  await page.addInitScript(() => {
+    window.aiCalls = [];
+    Object.assign(window.Shiqian, {
+      hasAiKey: (id, base) => sessionStorage.getItem(id) === base,
+      setAiKey(id, base) { sessionStorage.setItem(id, base); Studio.keyChanged(id); },
+      forgetAiKey(id) { sessionStorage.removeItem(id); return true; },
+      aiRequest(payload) { aiCalls.push(JSON.parse(payload)); },
+      stopAi() { window.aiStopped = true; }
+    });
+  });
+  await page.reload();
+  await page.click('#aiCenter');
+  await press(page, '新建测试配置');
+  await page.getByLabel('配置名称').fill('测试配置一');
+  await page.getByLabel('HTTPS Base URL').fill('https://example.invalid/proxy/');
+  await press(page, '保存配置');
+  await press(page, '设置 API Key');
+}
+
+async function updateDashboard(t) {
+  const page = await dashboard(t, 320);
+  await page.addInitScript(() => {
+    window.updateCalls = [];
+    window.Shiqian.updateApp = action => updateCalls.push(action);
+  });
+  await page.reload();
+  await page.evaluate(() => {
+    window.upgrade = { current: '1.4.1', state: 'idle', supported: true, enabled: true, allowed: true };
+    updateStatus(upgrade);
+  });
+  return page;
+}
+
+test('版本更新只显示纯文本，关闭弹层不打断下载，空闲才允许自动安装', async t => {
+  const page = await updateDashboard(t);
+  await page.click('#updates');
+  await press(page, '检查更新');
+  await page.evaluate(() => updateStatus({ ...upgrade, state: 'downloading', progress: 52 }));
+  assert.equal(await page.locator('progress').evaluate(e => e.value), 52);
+  await page.click('#close');
+  await page.evaluate(() => updateStatus({ ...upgrade, version: '1.5.0', state: 'ready', notes: '<img src=x>更新' }));
+  assert.equal(await page.isVisible('#shade'), false);
+  await page.click('#updateBanner');
+  assert.equal(await page.locator('#body img').count(), 0);
+  assert.match(await page.textContent('#body'), /<img src=x>/);
+  await page.evaluate(() => installWhenIdle());
+  assert.deepEqual(await page.evaluate(() => updateCalls), ['startup', 'check']);
+  await press(page, '安装 v1.5.0');
+  await page.evaluate(() => {
+    closeSheet(); scrollTo(0, 0);
+    job = {}; installWhenIdle(); job = null;
+    installWhenIdle();
+  });
+  assert.deepEqual(await page.evaluate(() => updateCalls), ['startup', 'check', 'install', 'idleInstall']);
+});
+
+test('自动安装需选择开启，旧系统仅提供确认安装，检查失败可重试', async t => {
+  const page = await updateDashboard(t);
+  await page.click('#updates');
+  assert.equal(await page.getByLabel('允许自动安装').isChecked(), false);
+  await page.getByLabel('允许自动安装').check();
+  await page.evaluate(() => updateStatus({ ...upgrade, supported: false, state: 'error', message: '请求失败' }));
+  assert.equal(await page.getByLabel('允许自动安装').count(), 0);
+  assert.match(await page.textContent('#body'), /请求失败/);
+  await page.getByLabel('自动检查并下载新版').uncheck();
+  await press(page, '检查更新');
+  assert.deepEqual(await page.evaluate(() => updateCalls), ['startup', 'automatic', 'disable', 'check']);
+});
+
+test('多账号只由本人重登，分开记录登录与余额，关联配置按账号过滤', async t => {
+  const page = await dashboard(t, 320);
+  await page.click('.agent-profiles');
+  for (const method of ['GitHub', 'LinuxDO', '邮箱 / 用户名']) {
+    await press(page, '添加账号');
+    await page.getByLabel('账号昵称').fill(method + ' 用户');
+    await page.getByLabel('登录方式').selectOption(method);
+    await press(page, '保存账号');
+  }
+  const cards = page.locator('#body .studio-card');
+  await cards.nth(1).getByText('去重登').click();
+  const [request] = await calls(page);
+  assert.equal(request.url, original);
+  assert.equal(request.autoLogin, false);
+  assert.match(request.name, /LinuxDO/);
+  await reply(page, 'relogin');
+  await cards.nth(0).getByText('查额度').click();
+  await page.evaluate(() => siteResult(pending.shift(), 'balance', '', { total: 29, unit: '$' }));
+  await press(page, '不关联');
+  await cards.nth(1).getByText('查额度').click();
+  await page.evaluate(() => siteResult(pending.shift(), 'balance', '', { total: 30, unit: '$' }));
+  await press(page, '确认保存到此账号');
+  const { profiles } = await studioData(page);
+  assert.equal(profiles[0].balance, undefined);
+  assert.equal(profiles[1].balance.total, 30);
+  assert.equal(profiles[1].status, 'relogin');
+  assert.ok(profiles[1].lastLogin);
+  assert.equal(profiles[0].lastLogin, undefined);
+  await cards.nth(1).getByText('AI 测试').click();
+  await press(page, '新建测试配置');
+  await press(page, '保存配置');
+  assert.equal((await studioData(page)).configs[0].account, profiles[1].id);
+  assert.equal(await page.evaluate(() => $('body').scrollWidth <= $('body').clientWidth), true);
+  await page.reload();
+  await page.click('.agent-profiles');
+  await cards.nth(0).getByText('AI 测试').click();
+  assert.equal(await page.locator('.config-entry').count(), 0);
+  assert.equal((await calls(page)).length, 0);
+});
+
+test('AI 模型选择、提示词、配置和缓存重开保留；更换地址清密钥', async t => {
+  const page = await dashboard(t, 320);
+  await setupAi(page);
+  await press(page, '拉取模型');
+  assert.equal((await aiCalls(page))[0].type, 'models');
+  await respond(page, 0, { models: ['alpha', 'beta', 'gamma'] });
+  await press(page, '全选');
+  await page.getByLabel('搜索模型').fill('beta');
+  await press(page, '反选');
+  await page.getByLabel('手动添加模型 ID').fill('mine');
+  await press(page, '添加并选中');
+  await press(page, '完成选择');
+  await press(page, '新增');
+  await page.getByLabel('提示词名称').fill('自定义');
+  await page.getByLabel('提示词内容').fill('测试\n第二行');
+  await press(page, '保存提示词');
+  await page.getByLabel('hello').uncheck();
+  await page.reload();
+  await page.click('#aiCenter');
+  await page.click('.config-entry');
+  const [c] = (await studioData(page)).configs;
+  assert.equal(c.base, 'https://example.invalid/proxy/v1');
+  assert.equal(c.prompts[2].text, '测试\n第二行');
+  assert.deepEqual(c.selected, ['alpha', 'gamma', 'mine']);
+  assert.ok(c.fetched);
+  assert.equal(await page.getByLabel('hello').isChecked(), false);
+  assert.equal(await page.evaluate(() => $('body').scrollWidth <= $('body').clientWidth), true);
+  await press(page, '编辑配置');
+  await page.getByLabel('HTTPS Base URL').fill('http://bad.invalid');
+  await press(page, '保存配置');
+  assert.match(await page.textContent('#toast'), /HTTPS/);
+  await page.getByLabel('HTTPS Base URL').fill('https://other.invalid/v1');
+  await page.getByLabel('并发数').fill('6');
+  await press(page, '保存配置');
+  assert.match(await page.textContent('#toast'), /并发/);
+  await page.getByLabel('并发数').fill('5');
+  await page.getByLabel('接口协议').selectOption('responses');
+  await press(page, '保存配置');
+  const [changed] = (await studioData(page)).configs;
+  assert.deepEqual(changed.selected, []);
+  assert.deepEqual(changed.models, []);
+  assert.equal(changed.type, 'responses');
+  assert.equal(await page.evaluate(id => sessionStorage.getItem(id), c.id), null);
+  assert.equal((await aiCalls(page)).length, 0);
+});
+
+test('AI 两模型乘两个默认提示词，限制并发、结果按文本显示、失败重试与清空', async t => {
+  const page = await dashboard(t);
+  await setupAi(page);
+  await press(page, '拉取模型');
+  await respond(page, 0, { models: ['a', 'b'] });
+  await press(page, '全选');
+  await press(page, '完成选择');
+  await press(page, '一键测试 · 4 次请求');
+  const started = await aiCalls(page);
+  assert.equal(started.length, 3);
+  assert.equal(started[1].prompt, 'hello');
+  assert.equal(started[1].timeout, 60);
+  assert.match(started[2].prompt, /每个小朋友分5颗/);
+  assert.equal('key' in started[1], false);
+  await respond(page, 2, { returned: 'alias', answer: '<img src=x>', http: 200, ms: 120 });
+  assert.equal((await aiCalls(page)).length, 4);
+  await respond(page, 1, { error: '请求受限', http: 429 });
+  await respond(page, 3, { answer: 'hello' });
+  await respond(page, 4, { answer: '23', usage: { total_tokens: 8 } });
+  await page.waitForSelector('details');
+  assert.equal(await page.locator('details').count(), 4);
+  assert.equal(await page.locator('details img').count(), 0);
+  assert.match(await page.textContent('#body'), /未提供/);
+  assert.match(await page.textContent('#body'), /名称不一致/);
+  assert.match(await page.textContent('#body'), /total_tokens 8/);
+  await press(page, '重试失败 · 1 次');
+  assert.equal((await aiCalls(page))[5].prompt, 'hello');
+  await respond(page, 5, { answer: 'ok' });
+  await press(page, '测试记录');
+  await page.waitForSelector('details:nth-of-type(5)');
+  await press(page, '清空测试记录');
+  await press(page, '确认');
+  await press(page, '测试记录');
+  await page.getByText(/最近 0 条/).waitFor();
+  assert.equal(await page.evaluate(() => data.history.length), 0);
+});
+
+test('AI 每个配置独立保留最新 100 条，重开与清空互不影响', async t => {
+  const page = await dashboard(t);
+  await setupAi(page);
+  await press(page, '拉取模型');
+  await respond(page, 0, { models: Array.from({length: 51}, (_, i) => 'test-' + i) });
+  await press(page, '全选');
+  await press(page, '完成选择');
+  await press(page, '一键测试 · 102 次请求');
+  await page.evaluate(() => {
+    for (let i = 1; i <= 102; i++) Studio.receive(aiCalls[i].seq, { answer: `reply-${i}` });
+  });
+  await press(page, '‹ 返回');
+  await press(page, '‹ 返回');
+  await press(page, '新建测试配置');
+  await page.getByLabel('配置名称').fill('另一个');
+  await press(page, '保存配置');
+  await press(page, '设置 API Key');
+  await press(page, '拉取模型');
+  await respond(page, 103, { models: ['other'] });
+  await press(page, '全选');
+  await press(page, '完成选择');
+  await press(page, '一键测试 · 2 次请求');
+  await respond(page, 104, { answer: 'first' });
+  await respond(page, 105, { answer: 'second' });
+  await press(page, '测试记录');
+  await press(page, '清空测试记录');
+  await press(page, '确认');
+  await press(page, '测试记录');
+  await page.getByText(/最近 0 条/).waitFor();
+  await page.reload();
+  await page.click('#aiCenter');
+  await page.locator('.config-entry').first().click();
+  await press(page, '测试记录');
+  await page.getByText(/最近 100 条/).waitFor();
+  assert.equal(await page.locator('details').count(), 100);
+  assert.equal(await page.locator('details').first().locator('pre').last().textContent(), 'reply-102');
+  assert.equal(await page.locator('details').last().locator('pre').last().textContent(), 'reply-3');
+});
+
+test('AI 停止丢弃迟到响应，单测只发指定模型，不随签到自动触发', async t => {
+  const page = await dashboard(t);
+  await setupAi(page);
+  await press(page, '拉取模型');
+  await respond(page, 0, { models: ['a', 'b', 'c'] });
+  await press(page, '全选');
+  await press(page, '完成选择');
+  await press(page, '一键测试 · 6 次请求');
+  await page.click('#close');
+  await page.click('#aiCenter');
+  await press(page, '停止');
+  assert.equal(await page.evaluate(() => aiStopped), true);
+  await press(page, '‹ 返回');
+  await press(page, '选择模型 · 3');
+  await page.locator('.models-list button').last().click();
+  await press(page, '开始测试');
+  await respond(page, 1, { answer: '迟到' });
+  await respond(page, 3, { answer: 'hi' });
+  await respond(page, 4, { answer: 'hi' });
+  await page.waitForSelector('details');
+  assert.deepEqual((await aiCalls(page)).slice(3).map(r => r.model), ['c', 'c']);
+  assert.doesNotMatch(await page.textContent('#body'), /迟到/);
+  await page.click('#close');
+  await page.click('#batch');
+  assert.equal((await aiCalls(page)).length, 5);
+});
 
 test('手填两个域名的首页、控制台和旧按钮文字都能查额并看到重登设置', async t => {
   const page = await dashboard(t);

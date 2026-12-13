@@ -35,6 +35,7 @@ final class SitePanel extends LinearLayout {
     private final ProgressBar progress;
     private final String target, inspect;
     private final Uri origin;
+    private final String displayName;
     private final boolean batch, silent, relogin, balanceOnly;
     private String confirmed;
     private JSONObject balance;
@@ -52,6 +53,7 @@ final class SitePanel extends LinearLayout {
         activity = owner;
         this.requestId = requestId;
         target = url;
+        displayName = name;
         origin = Uri.parse(target);
         balanceOnly = "balance".equals(mode) || "balanceView".equals(mode);
         relogin = !balanceOnly && AgentAccount.isPage(target);
@@ -203,9 +205,15 @@ final class SitePanel extends LinearLayout {
             return;
         }
         if (relogin) {
+            Uri current = Uri.parse(web.getUrl() == null ? "" : web.getUrl());
+            if (loading || !MainActivity.isSite(current) || !origin.getHost().equalsIgnoreCase(current.getHost())
+                    || effectivePort(current) != effectivePort(origin)) {
+                hint.setText("请完成授权并回到 " + origin.getHost() + " 再确认");
+                return;
+            }
             new AlertDialog.Builder(activity)
                     .setTitle("确认已重新登录 AgentRouter？")
-                    .setMessage("确认已在 " + origin.getHost() + " 重新登录后，拾签会记录今天已完成重登。")
+                    .setMessage(displayName + "\n请核对 " + origin.getHost() + " 的当前账号。只记录本次重登，奖励以站点为准。")
                     .setNegativeButton("返回站点", null)
                     .setPositiveButton("确认已重登", (dialog, which) -> activity.finishSite(this, "relogin"))
                     .show();

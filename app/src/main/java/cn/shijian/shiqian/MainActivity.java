@@ -34,6 +34,8 @@ public final class MainActivity extends Activity {
     private WebView home;
     private final SparseArray<SitePanel> sites = new SparseArray<>();
     private AgentAccount account;
+    private AiClient ai;
+    private AppUpdates updates;
     private AgentLogin login;
     private final Runnable loginTimeout = () -> {
         if (login == null) return;
@@ -76,6 +78,8 @@ public final class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         account = new AgentAccount(this);
         home = new WebView(this);
+        updates = new AppUpdates(this, home);
+        ai = new AiClient(this, home);
         root.addView(home);
         configure(home);
         home.setBackgroundColor(Color.rgb(247, 248, 245));
@@ -123,7 +127,7 @@ public final class MainActivity extends Activity {
             String path = url.getPath();
             if (LOCAL.equals(url.getAuthority()) && "https".equals(url.getScheme()) &&
                     ("/index.html".equals(path) || "/style.css".equals(path)
-                            || "/dashboard.js".equals(path) || "/art.js".equals(path))) {
+                            || "/studio.js".equals(path) || "/dashboard.js".equals(path) || "/art.js".equals(path))) {
                 String type = path.endsWith(".js") ? "application/javascript"
                         : path.endsWith(".css") ? "text/css" : "text/html";
                 try {
@@ -135,6 +139,28 @@ public final class MainActivity extends Activity {
     }
 
     public final class Controls {
+        @JavascriptInterface public void updateApp(String action) {
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) updates.action(action);
+            });
+        }
+        @JavascriptInterface public boolean hasAiKey(String id, String base) {
+            return ai.vault.has(id, base);
+        }
+        @JavascriptInterface public void setAiKey(String id, String base) {
+            runOnUiThread(() -> {
+                if (active && !isFinishing() && !isDestroyed() && sites.size() == 0) ai.editKey(id, base);
+            });
+        }
+        @JavascriptInterface public boolean forgetAiKey(String id) {
+            return ai.vault.remove(id);
+        }
+        @JavascriptInterface public void aiRequest(String payload) {
+            runOnUiThread(() -> ai.submit(payload));
+        }
+        @JavascriptInterface public void stopAi() {
+            runOnUiThread(ai::cancel);
+        }
         @JavascriptInterface public String agentState() {
             return account.state();
         }
@@ -290,6 +316,10 @@ public final class MainActivity extends Activity {
                 JSONObject.quote(via) + "," + (snapshot == null ? "null" : snapshot.toString()) + ")", null);
     }
 
+    boolean canUpdate() {
+        return active && !isFinishing() && !isDestroyed() && login == null && sites.size() == 0;
+    }
+
     @Override protected void onPause() {
         active = false;
         if (login != null) login.pause();
@@ -305,6 +335,7 @@ public final class MainActivity extends Activity {
         if (home == null) return;
         home.onResume();
         home.evaluateJavascript("window.onForeground && window.onForeground()", null);
+        updates.resume();
         for (int i = 0; i < sites.size(); i++) sites.valueAt(i).resumeSite();
     }
 
@@ -321,6 +352,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        if (updates != null) updates.destroy();
+        if (ai != null) ai.destroy();
         closeAllSites();
         if (home != null) {
             root.removeView(home);
