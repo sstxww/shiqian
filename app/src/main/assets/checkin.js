@@ -60,6 +60,24 @@
     return 'clicked';
   }
 
+  // The profile header reflects stats.checked_in_today. The calendar also
+  // contains "Checked in" for past dates, so only inspect the header action.
+  if (target.origin === 'https://anyrouter.top' && path(target) === '/profile') {
+    const titles = shown('h3').filter(el => /^(每日签到|Daily Check-in)$/i.test(text(el)));
+    if (titles.length !== 1) return 'wait';
+    const toggle = titles[0].closest('button');
+    if (!toggle || !toggle.closest('[data-slot="card"]')) return 'wait';
+    const actions = Array.from(toggle.parentElement.children).filter(el =>
+      el !== toggle && el.matches('button') && visible(el));
+    if (actions.length !== 1) return 'wait';
+    const action = actions[0];
+    const label = text(action);
+    if (/^(已签到|Checked in)$/i.test(label)) return 'done';
+    if (!/^(立即签到|Check in now)$/i.test(label)) return 'wait';
+    if (customLabel && !/^(?:每日签到|签到|立即签到|Daily Check-in|Check in now)$/i.test(customLabel.trim())) return 'wait';
+    return activate(action);
+  }
+
   // The custom menu routes render a daily reward panel inside a same-origin frame.
   function dailyPanel(expectedPath, buttonId) {
     if (document.querySelector(buttonId)) return document;

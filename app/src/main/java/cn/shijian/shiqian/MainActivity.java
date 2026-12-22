@@ -280,6 +280,7 @@ public final class MainActivity extends Activity {
             case "https://sub.omniai.cc/custom/daily-checkin":
             case "https://openminds.one/custom/claim":
             case "https://ai.chatflowsai.com/custom/daily-checkin":
+            case "https://anyrouter.top/profile":
             case "https://freegg.app/dashboard/":
             case AgentAccount.PAGE:
             case AgentAccount.ALT_PAGE:

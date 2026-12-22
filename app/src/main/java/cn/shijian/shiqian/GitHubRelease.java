@@ -20,7 +20,7 @@ import javax.net.ssl.HttpsURLConnection;
 
 /** Only public, stable releases from our own repository. No account data is involved. */
 final class GitHubRelease {
-    static final String REPO = "DALAODAN123/shiqian";
+    static final String REPO = "sstxww/shiqian";
     static final String API = "https://api.github.com/repos/" + REPO + "/releases/latest";
     static final String SITE = "https://github.com/" + REPO + "/releases/download/";
     static final int MAX_SIZE = 64 * 1024 * 1024;

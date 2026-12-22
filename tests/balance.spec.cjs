@@ -214,3 +214,16 @@ test('余额端拒绝不受支持的地址、过期登录和不明确数字', as
   await page.evaluate(() => { document.body.innerHTML='<div>当前余额</div><div>使用 5 次领取 $8</div>'; });
   assert.equal(await read(agent),'wait');
 });
+
+test('AnyRouter 只读个人页当前余额，排除签到奖励和总用量', async () => {
+  const url = 'https://anyrouter.top/profile';
+  await fixture(url);
+  await page.evaluate(() => {
+    document.body.innerHTML = '<div><div><div>当前余额</div></div><div>$75</div><div>剩余配额</div></div>' +
+      '<div>总用量</div><div>$10</div><button onclick="window.clicks++">立即签到</button><div>今天 +$2</div>';
+  });
+  assert.deepEqual(await read(url), {total:75,unit:'$'});
+  assert.deepEqual(await log(), [[],0]);
+  await page.evaluate(() => { document.body.innerHTML += '<div>当前余额</div><div>$10</div>'; });
+  assert.equal(await read(url),'wait');
+});

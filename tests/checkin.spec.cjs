@@ -206,3 +206,30 @@ test('自定义文字只按字面匹配，不触发登录或付款', async () =>
   }
   await check(other, 'clicked', true, '领每日积分');
 });
+
+const anyUrl = 'https://anyrouter.top/profile';
+const anyCard = '<div data-slot="card"><div><button id="expand"><h3>每日签到</h3>每日签到可获得随机额度奖励</button>' +
+  '<button id="today">立即签到</button></div><div>已签到</div><button>签到</button></div>';
+test('AnyRouter 仅点击当天按钮，已签、历史、只核对与验证分别处理', async () => {
+  await render(anyUrl, anyCard);
+  await check(anyUrl, 'ready', false);
+  await check(anyUrl, 'clicked');
+  await check(anyUrl, 'ready', false);
+  assert.deepEqual(await page.evaluate(() => window.clicked), ['today']);
+  await page.evaluate(() => { const b=document.getElementById('today'); b.disabled=true; b.textContent='已签到'; });
+  await check(anyUrl, 'done');
+  await render(anyUrl, anyCard + '<input autocomplete="one-time-code">');
+  await check(anyUrl, 'verify');
+  await render(anyUrl, anyCard + anyCard);
+  await check(anyUrl, 'wait');
+  await render(anyUrl, anyCard.replace('立即签到','充值'));
+  await check(anyUrl, 'wait');
+  await render(anyUrl, anyCard + '<div role="dialog">确认</div>');
+  await check(anyUrl, 'wait');
+  await render(anyUrl.replace('profile','login'), anyCard);
+  await check(anyUrl, 'login');
+  await render(anyUrl, anyCard.replace('每日签到','Daily Check-in').replace('立即签到','Check in now'));
+  await check(anyUrl, 'clicked');
+  await render(anyUrl, anyCard.replace('每日签到','Daily Check-in').replace('立即签到','Checked in'));
+  await check(anyUrl, 'done');
+});

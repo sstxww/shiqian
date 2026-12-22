@@ -1,6 +1,7 @@
 param(
     [string] $SdkRoot = (Join-Path $PSScriptRoot '.local/sdk'),
     [string] $JavaRoot = $env:JAVA_HOME,
+    [string] $SigningRoot = (Join-Path $PSScriptRoot '.local/signing'),
     [string] $DependencyRoot = (Join-Path $PSScriptRoot '.local/dependencies')
 )
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,11 @@ $framework = Join-Path $SdkRoot 'platforms/android-36/android.jar'
 $java = Join-Path $JavaRoot 'bin/java.exe'
 $signer = Join-Path $tools 'lib/apksigner.jar'
 $main = Join-Path $PSScriptRoot 'app/src/main'
-$keyDir = Join-Path $PSScriptRoot '.local/signing'
+$keyDir = $SigningRoot
+if ($PSBoundParameters.ContainsKey('SigningRoot') -and
+    (!(Test-Path "$keyDir/shiqian.p12") -or !(Test-Path "$keyDir/key.pass"))) {
+    throw 'Expected existing signing files in SigningRoot'
+}
 $relativeWork = '.local\build\' + [guid]::NewGuid().ToString('N')
 $work = Join-Path $PSScriptRoot $relativeWork
 $out = Join-Path $PSScriptRoot 'dist'

@@ -235,10 +235,10 @@ public final class OfflineChecks extends Instrumentation {
         js("$('updates').click()");
         await("!!$('installedVersion')", "update panel");
         js("closeSheet()");
-        check(GitHubRelease.API.equals("https://api.github.com/repos/DALAODAN123/shiqian/releases/latest"),
-                "check the upstream release channel");
-        check(!GitHubRelease.allowed(new URL("https://github.com/sstxww/shiqian/releases/download/v1.4.1/Shiqian-1.4.1.apk")),
-                "a fork is not the update channel");
+        check(GitHubRelease.API.equals("https://api.github.com/repos/sstxww/shiqian/releases/latest"),
+                "check the fork release channel");
+        check(!GitHubRelease.allowed(new URL("https://github.com/DALAODAN123/shiqian/releases/download/v1.4.1/Shiqian-1.4.1.apk")),
+                "reject upstream packages signed with a different key");
         check(GitHubRelease.newer("1.10.0", "1.9.9"), "numeric version ordering");
         check(!GitHubRelease.newer("1.4.0", "1.4.1"), "older version");
         String name = "Shiqian-1.10.0.apk";

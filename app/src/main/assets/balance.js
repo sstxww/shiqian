@@ -2,6 +2,7 @@
   'use strict';
   // Returns a small numeric snapshot or a status string. This path never clicks or claims.
   const routes = {
+    'https://anyrouter.top/profile': 'any',
     'https://xingchiapi.com/dashboard': 'star',
     'https://apikey.casa/redeem': 'casa',
     'https://sub.omniai.cc/custom/daily-checkin': 'omni',
@@ -90,7 +91,7 @@
     return numbers.length && numbers.every(d => d.total === numbers[0].total) ? numbers[0] : null;
   }
 
-  if (kind === 'free' || kind === 'agent') return cardBalance() || 'wait';
+  if (kind === 'any' || kind === 'free' || kind === 'agent') return cardBalance() || 'wait';
   let panel = null;
   if (kind === 'flow' || kind === 'minds') {
     const frames = Array.from(document.querySelectorAll('iframe.custom-embed-frame')).filter(visible);

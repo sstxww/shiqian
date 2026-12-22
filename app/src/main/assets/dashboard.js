@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const agentPages = ['https://agentrouter.org/login', 'https://ps.air-outer.com/login'];
 const flowPreset = { name: 'ChatflowsAI', url: 'https://ai.chatflowsai.com/custom/daily-checkin' };
+const anyPreset = { name: 'AnyRouter', url: 'https://anyrouter.top/profile' };
 const presets = [
   { name: '星驰公益', url: 'https://xingchiapi.com/dashboard' },
   { name: 'casa', url: 'https://apikey.casa/redeem' },
@@ -10,7 +11,7 @@ const presets = [
   { name: 'OpenMinds', url: 'https://openminds.one/custom/claim' },
   { name: 'freegg', url: 'https://freegg.app/dashboard/' },
   { name: 'AgentRouter', url: agentPages[0] },
-  flowPreset
+  flowPreset, anyPreset
 ];
 const siteIcons = {
   'xingchiapi.com': 'star', 'apikey.casa': 'fish', 'sub.omniai.cc': 'infinity',
@@ -47,6 +48,7 @@ const agentEntry = site => Boolean(agentPage(site));
 const balanceSupported = site => agentEntry(site) || presets.some(p => p.url === site.url);
 const balanceMode = mode => mode === 'balance' || mode === 'balanceView';
 function canonicalLink(url) {
+  if (url.href === anyPreset.url + '/') return anyPreset.url;
   if (url.origin === origin(flowPreset.url) && !url.search && !url.hash && !url.username && !url.password &&
       /^\/(?:(?:custom\/daily-checkin|checkin|dashboard)\/?)?(?:%E3%80%82|[.])?$/i.test(url.pathname)) return flowPreset.url;
   return url.href;
@@ -141,6 +143,18 @@ if (!data.flowMigrated) {
     }
   }
   data.flowMigrated = true;
+  persist();
+}
+
+// Add the preset once. Keep manually configured sites and their history.
+if (!data.anyMigrated) {
+  const existing = data.sites.find(s => origin(s.url) === origin(anyPreset.url));
+  if (!existing) data.sites.push(newSite(anyPreset));
+  else if (existing.url === anyPreset.url + '/') {
+    for (const entry of data.history) if (entry.url === existing.url) entry.url = anyPreset.url;
+    existing.url = anyPreset.url;
+  }
+  data.anyMigrated = true;
   persist();
 }
 
@@ -584,6 +598,8 @@ function manage(site) {
       button('AI 连通测试', 'option', () => Studio.open(null, agentPage(site))),
       button(enrolled(site) ? '管理自动重登' : '开启自动重登', 'option account', () => configureAgent(site)),
       button('选择 AgentRouter 地址', 'option', () => chooseAgent(site)));
+  } else if (site.url === anyPreset.url) {
+    options.splice(1, 0, node('p', 'help', '首次请登录后点「检查并签到」。开启每日首开签到后，拾签会在个人资料页自动签到。需要验证时请在网页完成。'));
   } else if (!site.label && (flowEntry(site) || presets.slice(0, 4).some(p => p.url === site.url))) {
     options.splice(1, 0, node('p', 'help', '一键签到时优先使用站点接口，接口不可用时尝试网页。提交后只核对结果。'));
   }
@@ -1033,7 +1049,7 @@ if (window.Shiqian && Shiqian.updateApp) {
     const u = update;
     const busy = ['checking', 'downloading', 'installing'].includes(u.state);
     const rows = [node('strong', '', '当前版本 v' + u.current),
-      node('p', 'help', '更新来源　GitHub · DALAODAN123/shiqian')];
+      node('p', 'help', '更新来源　GitHub · sstxww/shiqian')];
     if (u.message) rows.push(node('p', u.state === 'error' ? 'error' : 'help', u.message));
     if (u.state === 'downloading') {
       const meter = node('progress', 'ai-meter');
