@@ -2,10 +2,15 @@ name: iOS beta build
 on:
   workflow_dispatch:
     inputs:
-      use_intel:
-        description: '使用 Intel 版 macOS 15 执行构建和模拟器检查'
-        type: boolean
-        default: false
+      macos:
+        description: '构建和 iPhone 模拟器使用的系统镜像'
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26
+          - macos-26-intel
   push:
     branches: ['codex/ios-1.4.1-beta']
     paths: ['ios/**', 'app/src/main/assets/**', '.github/workflows/ios-beta.yml']
@@ -13,7 +18,7 @@ permissions:
   contents: read
 jobs:
   ios:
-    runs-on: ${{ inputs.use_intel && 'macos-15-intel' || 'macos-15' }}
+    runs-on: ${{ inputs.macos || 'macos-15' }}
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
