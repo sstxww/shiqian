@@ -242,8 +242,8 @@ function record(site, result, via = '', profile = null) {
   site.via = via;
   site.lastDay = period;
   if (result === 'unconfirmed') site.submittedDay = period;
-  // A manual mark can be undone. A failed lookup says nothing about an earlier submission.
-  if ((processed(result) && result !== 'manual') || ['full', 'disabled'].includes(result)) site.submittedDay = '';
+  // A manual mark can be undone. Availability and failed lookups cannot confirm a submission.
+  if (processed(result) && result !== 'manual') site.submittedDay = '';
   if (processed(result)) {
     site.signed = period;
     site.outcome = result;

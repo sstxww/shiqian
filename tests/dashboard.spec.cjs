@@ -803,6 +803,33 @@ test('待确认站点核对时窗口启动异常或读取失败，不会解除�
     assert.equal((await calls(page)).some(r=>r.name==='星驰公益'),false,failure);
   }
 });
+test('待确认之后的满额和暂停提示不能充当回执，原本没有提交的站点仍可复查', async t => {
+  const page=await dashboard(t);
+  const matrix=await page.evaluate(()=>{
+    const rows=[];
+    for (const status of ['full','disabled']) {
+      const site=data.sites.find(s=>s.name==='OpenMinds');
+      site.submittedDay='';
+      record(site,status);
+      const fresh=awaitingReceipt(site);
+      record(site,'unconfirmed','web');
+      record(site,status);
+      const saved=JSON.parse(localStorage.getItem(storeKey)).sites.find(s=>s.url===site.url);
+      rows.push([status,fresh,awaitingReceipt(saved)]);
+    }
+    return rows;
+  });
+  assert.deepEqual(matrix,[['full',false,true],['disabled',false,true]]);
+  await page.reload();
+  await page.click('#batch');
+  while(await page.evaluate(()=>pending.length>0)) await reply(page,'done');
+  assert.equal((await calls(page)).some(r=>r.name==='OpenMinds'),false);
+  await page.click('#close');
+  await page.locator('.item').filter({hasText:'OpenMinds'}).locator('.identity').click();
+  assert.equal((await calls(page)).at(-1).checkOnly,true);
+  await reply(page,'done');
+  assert.equal(await page.evaluate(()=>awaitingReceipt(data.sites.find(s=>s.name==='OpenMinds'))),false);
+});
 test('首开每天一次，待确认站当日不再自动点击，次日重新检查', async t => {
   const page = await dashboard(t);
   await page.click('#batch');
