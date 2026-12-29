@@ -236,6 +236,12 @@ public final class OfflineChecks extends Instrumentation {
         check(account.forget(AgentAccount.ALT_PAGE), "forget alternate");
         js("window.accountChanged(); closeSheet()");
     }
+    private void rejectRelease(JSONObject json, android.content.pm.PackageInfo app, String reason) throws Exception {
+        try {
+            GitHubRelease.parse(json, app);
+            throw new AssertionError(reason);
+        } catch (GitHubRelease.Invalid expected) { count++; }
+    }
     private void testUpdates(Context ctx) throws Exception {
         await("!$('updates').hidden && typeof window.updateStatus === 'function'", "update bridge");
         js("$('updates').click()");
@@ -253,30 +259,46 @@ public final class OfflineChecks extends Instrumentation {
                 .put("browser_download_url", GitHubRelease.SITE + "v1.10.0/" + name);
         JSONObject json = new JSONObject().put("tag_name", "v1.10.0").put("draft", false)
                 .put("prerelease", false).put("assets", new org.json.JSONArray().put(asset));
-        GitHubRelease release = GitHubRelease.parse(json, "1.4.1");
-        check(GitHubRelease.parse(json, "1.10.0") == null, "current release");
-        check(GitHubRelease.parse(new JSONObject(release.metadata()), "1.4.1").url.equals(release.url), "cached update");
+        android.content.pm.PackageInfo standard = new android.content.pm.PackageInfo();
+        standard.packageName = "cn.shijian.shiqian";
+        standard.versionName = "1.10.0";
+        check(GitHubRelease.parse(json, standard) == null, "current release");
+        standard.versionName = "1.4.1";
+        GitHubRelease release = GitHubRelease.parse(json, standard);
+        check(GitHubRelease.parse(new JSONObject(release.metadata()), standard).url.equals(release.url), "cached update");
+        String anyName = "Shiqian-Any-1.10.0.apk";
+        JSONObject anyAsset = new JSONObject(asset.toString()).put("name", anyName)
+                .put("browser_download_url", GitHubRelease.SITE + "v1.10.0/" + anyName);
+        JSONObject both = new JSONObject(json.toString()).put("assets", new org.json.JSONArray().put(anyAsset).put(asset));
+        android.content.pm.PackageInfo anyApp = new android.content.pm.PackageInfo();
+        anyApp.packageName = "cn.shijian.shiqian.any";
+        anyApp.versionName = "1.4.4";
+        GitHubRelease anyNext = GitHubRelease.parse(both, anyApp);
+        check(anyNext.url.endsWith("/" + anyName), "parallel app selected wrong APK: " + anyNext.url);
+        check(GitHubRelease.parse(both, standard).url.equals(release.url), "standard skips parallel attachment");
+        both.put("assets", new org.json.JSONArray().put(asset).put(anyAsset));
+        check(GitHubRelease.parse(both, anyApp).url.equals(anyNext.url), "parallel skips standard attachment");
+        JSONObject cachedAny = new JSONObject(anyNext.metadata());
+        check(GitHubRelease.parse(cachedAny, anyApp).url.equals(anyNext.url), "cached parallel update");
+        rejectRelease(json, anyApp, "parallel accepted standard-only release");
+        rejectRelease(cachedAny, standard, "standard accepted parallel cache");
+        rejectRelease(new JSONObject(release.metadata()), anyApp, "parallel accepted standard cache");
+        rejectRelease(both, ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0), "unknown app received update");
+        anyAsset.put("browser_download_url", release.url);
+        rejectRelease(both, anyApp, "parallel attachment with standard URL");
+        check(GitHubRelease.parse(both, standard).url.equals(release.url), "other variant does not block standard");
         check(GitHubRelease.allowed(new URL("https://release-assets.githubusercontent.com/github-production-release-asset/1")),
                 "GitHub asset host");
         check(!GitHubRelease.allowed(new URL("https://example.org/file.apk")), "unexpected download host");
         check(!GitHubRelease.allowed(new URL("http://release-assets.githubusercontent.com/file.apk")), "HTTPS only");
         for (String key : new String[]{"draft", "prerelease"}) {
-            try {
-                GitHubRelease.parse(json.put(key, true), "1.4.1");
-                throw new AssertionError(key);
-            } catch (GitHubRelease.Invalid expected) { count++; }
+            rejectRelease(json.put(key, true), standard, key);
             json.put(key, false);
         }
-        try {
-            GitHubRelease.parse(json.put("tag_name", "v1.10.0-beta"), "1.4.1");
-            throw new AssertionError("nonstandard tag");
-        } catch (GitHubRelease.Invalid expected) { count++; }
+        rejectRelease(json.put("tag_name", "v1.10.0-beta"), standard, "nonstandard tag");
         json.put("tag_name", "v1.10.0");
         asset.put("browser_download_url", "https://github.com/other/repo/releases/download/v1.10.0/" + name);
-        try {
-            GitHubRelease.parse(json, "1.4.1");
-            throw new AssertionError("different repository");
-        } catch (GitHubRelease.Invalid expected) { count++; }
+        rejectRelease(json, standard, "different repository");
         java.io.File tmp = java.io.File.createTempFile("update-check", ".apk", ctx.getCacheDir());
         for (String input : new String[]{"abc", "abd", "ab", "abcd"}) {
             boolean passed = false;

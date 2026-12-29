@@ -1,8 +1,13 @@
-# 拾签 Android 1.4.5
+# 拾签 Android 1.4.6
 
 [本仓库的安卓发布页](https://github.com/sstxww/shiqian/releases) · [上游项目](https://github.com/DALAODAN123/shiqian)
 
 这是当前源码版本。手机自动更新只跟随本仓库的正式发布，推送代码不会触发升级。
+
+## 1.4.6 升级与共存
+
+- 手机里显示「拾签·Any」的用户请用 `Shiqian-Any-1.4.6.apk`，本仓库普通版「拾签」请用 `Shiqian-1.4.6.apk`。两种应用独立保留账号、设置和记录。升级时直接覆盖原来的同签名应用，请勿先卸载。
+- 两种应用从 1.4.6 起分别匹配自己的更新附件。正式发布页缺少对应文件时会提示，不会下载另一种安装包。旧版「拾签·Any」需要先手动升级一次。
 
 ## 1.4.5 使用变化
 
@@ -24,7 +29,7 @@
 3. 开启「每日首开签到」后，次日起每天首次打开或返回拾签时自动处理。完全关闭应用时不会在后台运行。登录过期需重新登录。
 4. 「查看额度」读取个人资料页当前余额，不会提交签到。原有同域名站点会保留。如使用了其他路径，请编辑站点改为上面的个人资料地址并清空自定义按钮文字。
 
-**升级提示**　应用标识为 `cn.shijian.shiqian`，版本号 12，最低 Android 7.0。升级需要与已安装版本使用相同证书。上游同包名使用不同签名，无法直接覆盖。为保留数据，请勿卸载或清除原应用。独立试用包「拾签·Any」使用单独的应用目录，不共享登录信息。
+**升级提示**　普通版的应用标识为 `cn.shijian.shiqian`，独立版为 `cn.shijian.shiqian.any`，版本号 13，最低 Android 7.0。上游同包名使用不同签名，无法直接覆盖。若要保留上游应用，请选独立版。
 
 ## iPhone 测试版
 
@@ -47,13 +52,14 @@
 - 默认开启「自动检查并下载新版」。打开或返回拾签时检查 [GitHub 最新正式版](https://docs.github.com/en/rest/releases/releases#get-the-latest-release)，成功后间隔 6 小时再查。可使用移动数据。关闭后仍可点「检查更新」。应用完全关闭时不会定时唤醒。
 - 下载完成后首页顶部会出现更新提示。点击后可查看发布说明并安装。首次安装可能需要在系统设置中允许拾签安装应用。更新会关闭拾签。
 - Android 12 及以上可选择开启「允许自动安装」，默认关闭。授权后，自动检查下载完成或下次回到首页时，若首页位于顶部、没有弹层、签到和 AI 测试均空闲，拾签会尝试自动安装。[Android 仍可能要求确认](https://developer.android.com/reference/android/content/pm/PackageInstaller.SessionParams#setRequireUserAction(int))。取消后可在更新页手动重试。旧系统需要手动确认。
-- 检查更新只访问公开的 GitHub 版本信息和安装包，不需要 GitHub 账号。安装包存入应用私有缓存，下载时和交给系统安装时都会校验大小和 SHA-256，同时核对包名、签名、版本名称和递增的版本号。
+- 检查更新只访问公开的 GitHub 版本信息和安装包，不需要 GitHub 账号。下载时校验大小和 SHA-256。放入应用私有缓存前和交给系统安装前，都会核对包名、签名、版本名称和递增的版本号。
 
 ### 发布后续版本
 
 1. 在 `app/src/main/AndroidManifest.xml` 递增 `versionCode` 和 `versionName`，版本名称使用三段数字。保留本机 `.local/signing`，执行 `.\build.ps1` 构建同签名 APK，并对照上一版检查证书。
-2. 将对应源码推送到 `main`。在 `sstxww/shiqian` 创建指向该提交的正式 Release，标签为 `vX.Y.Z`，附件为 `Shiqian-X.Y.Z.apk`，标记为 Latest。请勿上传签名文件或离线测试包。
-3. 检查 [公开版本信息](https://api.github.com/repos/sstxww/shiqian/releases/latest) 中附件的文件名及 SHA-256。仅推送代码、草稿和预发布版都不会触发升级。
+2. 如需同时提供独立版，使用同一签名执行 `.\build.ps1 -SideBySide`。两次构建的输出文件名不同，不会互相覆盖。
+3. 将对应源码推送到 `main`。在 `sstxww/shiqian` 创建指向该提交的正式 Release，标签为 `vX.Y.Z`，普通版附件为 `Shiqian-X.Y.Z.apk`，独立版附件为 `Shiqian-Any-X.Y.Z.apk`，标记为 Latest。请勿上传签名文件或离线测试包。
+4. 检查 [公开版本信息](https://api.github.com/repos/sstxww/shiqian/releases/latest) 中附件的文件名及 SHA-256。仅推送代码、草稿和预发布版都不会触发升级。
 
 ## AgentRouter 多账号
 
@@ -159,12 +165,15 @@ Windows 下使用 JDK 17 或 21、Android SDK Platform 36 和 Build Tools 36.0.0
 
 ~~~powershell
 .\build.ps1
+.\build.ps1 -SideBySide
 python ios/Tools/preview.py
 node --test tests/checkin.spec.cjs tests/dashboard.spec.cjs tests/direct.spec.cjs tests/balance.spec.cjs ios/Tests/ios.spec.cjs
 node ios/Tests/run-webkit.cjs
 ~~~
 
 第一次构建会从 Google Maven 下载并校验 AndroidX WebKit 1.12.1 与编译用的注解库，缓存到 `.local/dependencies`。以上测试依赖 Python 3、Node.js、Playwright、Chrome 和 Playwright WebKit。升级时请保留本机 `.local/signing` 文件夹。独立工作区可用 `-SigningRoot` 指向原签名目录。仅将 dist 中的 APK 传到手机。
+
+1.4.6 在 Chrome、WebKit 各通过 100 组离线用例。Android 16 模拟器使用硬件渲染，连续三轮全新安装各通过 138 项检查，包括两种安装包的附件选择和缓存恢复。使用模拟发布数据，没有下载或安装线上更新。普通版 1.4.1、独立版 1.4.4 分别直接覆盖升级后保留各自的手动记录。经 1.4.5 连续升级时也保留了虚拟账号、关联的 AI 配置和自定义站点。未使用真实账号或调用付费 API。
 
 1.4.5 的共享页面和 iOS 交互用例在 Chrome、WebKit 上各通过 100 组，Android 16 模拟器通过 128 项离线检查。软件渲染环境下曾出现首页脚本回调超时。从本仓库 1.4.1 覆盖安装后，预设站点由七个增至八个，手动记录、历史、虚拟账号档案和关联的 AI 配置均保留。未使用真实账号签到或调用付费 AI 服务。
 
@@ -186,6 +195,6 @@ node ios/Tests/run-webkit.cjs
 
 ~~~powershell
 .\tests\android\Build-Offline.ps1
-# 将独立测试构建输出目录下的 dist/Shiqian-1.4.5.apk 安装到临时模拟器后执行
+# 将独立测试构建输出目录下的 dist/Shiqian-1.4.6.apk 安装到临时模拟器后执行
 adb -e shell am instrument -w cn.shijian.shiqian.offline/cn.shijian.shiqian.OfflineChecks
 ~~~

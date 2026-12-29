@@ -52,7 +52,7 @@ final class AppUpdates {
                     .putString("installed", current.versionName).apply();
         } else if (file.exists()) {
             try {
-                release = GitHubRelease.parse(new JSONObject(prefs.getString("metadata", "")), current.versionName);
+                release = GitHubRelease.parse(new JSONObject(prefs.getString("metadata", "")), current);
                 if (release != null && file.length() == release.size) {
                     state = "ready";
                     message = "已下载 v" + release.version + "，安装前将再次校验";
@@ -173,7 +173,7 @@ final class AppUpdates {
         worker.execute(() -> {
             File part = null;
             try {
-                GitHubRelease next = GitHubRelease.latest(current.versionName);
+                GitHubRelease next = GitHubRelease.latest(current);
                 if (next != null) {
                     post(() -> { release = next; show("downloading", "正在下载新版"); });
                     part = File.createTempFile("update-", ".apk", activity.getCacheDir());

@@ -2,7 +2,8 @@ param(
     [string] $SdkRoot = (Join-Path $PSScriptRoot '.local/sdk'),
     [string] $JavaRoot = $env:JAVA_HOME,
     [string] $SigningRoot = (Join-Path $PSScriptRoot '.local/signing'),
-    [string] $DependencyRoot = (Join-Path $PSScriptRoot '.local/dependencies')
+    [string] $DependencyRoot = (Join-Path $PSScriptRoot '.local/dependencies'),
+    [switch] $SideBySide
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -32,9 +33,26 @@ foreach ($item in @($framework, $java, $signer, "$tools/aapt2.exe", "$tools/lib/
     if (-not (Test-Path -LiteralPath $item)) { throw "Missing build dependency: $item" }
 }
 $sourceFiles = @(Get-ChildItem -Path "$main/java" -Recurse -Filter *.java | ForEach-Object FullName)
-$manifest = "$main/AndroidManifest.xml"
-$version = ([xml](Get-Content -LiteralPath $manifest -Raw -Encoding UTF8)).manifest.versionName
+$manifestPath = 'app\src\main\AndroidManifest.xml'
+[xml] $manifest = Get-Content -LiteralPath "$main/AndroidManifest.xml" -Raw -Encoding UTF8
+$version = $manifest.manifest.versionName
+$prefix = 'Shiqian'
 New-Item -ItemType Directory -Path "$work/classes", "$work/dex", $out, $keyDir -Force | Out-Null
+if ($SideBySide) {
+    # The parallel app keeps the Java namespace and the original signing identity.
+    $ns = 'http://schemas.android.com/apk/res/android'
+    $package = $manifest.manifest.package
+    $application = $manifest.manifest.application
+    if ($package -ne 'cn.shijian.shiqian' -or $application.activity.GetAttribute('name', $ns) -ne '.MainActivity') {
+        throw 'Unexpected source manifest for side-by-side build'
+    }
+    $manifest.manifest.package = "$package.any"
+    $application.activity.SetAttribute('name', $ns, "$package.MainActivity") | Out-Null
+    $application.SetAttribute('label', $ns, ($application.GetAttribute('label', $ns) + [char]0xB7 + 'Any')) | Out-Null
+    $manifestPath = "$relativeWork\AndroidManifest.xml"
+    $manifest.Save((Join-Path $PSScriptRoot $manifestPath))
+    $prefix = 'Shiqian-Any'
+}
 # AndroidX WebKit supplies the supported multi-profile API for account windows.
 # Pin the exact Google Maven artifact for both offline checks and release builds.
 function Resolve-AndroidLibrary([string] $Artifact, [string] $Sha256) {
@@ -67,7 +85,7 @@ try {
     $relativeFramework = Resolve-Path -Relative -LiteralPath $framework
     Invoke-BuildTool "$tools/aapt2.exe" @('compile', '--dir', 'app\src\main\res', '-o', "$relativeWork\res.zip")
     Invoke-BuildTool "$tools/aapt2.exe" @('link', '-o', "$relativeWork\raw.apk", '--manifest',
-        'app\src\main\AndroidManifest.xml', '-I', $relativeFramework, '-A', 'app\src\main\assets', "$relativeWork\res.zip")
+        $manifestPath, '-I', $relativeFramework, '-A', 'app\src\main\assets', "$relativeWork\res.zip")
 } finally { Pop-Location }
 Invoke-BuildTool "$JavaRoot/bin/javac.exe" (@('-encoding', 'UTF-8', '-source', '8', '-target', '8',
     '-Xlint:-options', '-bootclasspath', "$tools/core-lambda-stubs.jar;$framework",
@@ -106,6 +124,6 @@ Push-Location -LiteralPath $PSScriptRoot
 try {
     Invoke-BuildTool "$tools/zipalign.exe" @('-c', '4', "$relativeWork\signed.apk")
 } finally { Pop-Location }
-$target = Join-Path $out "Shiqian-$version.apk"
+$target = Join-Path $out "$prefix-$version.apk"
 Copy-Item -LiteralPath "$work/signed.apk" -Destination $target -Force
 Get-FileHash -Algorithm SHA256 -LiteralPath $target | Format-List

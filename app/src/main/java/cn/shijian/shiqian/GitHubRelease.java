@@ -25,10 +25,11 @@ final class GitHubRelease {
     static final String SITE = "https://github.com/" + REPO + "/releases/download/";
     static final int MAX_SIZE = 64 * 1024 * 1024;
     final String version, url, notes, digest;
+    private final String fileName;
     final long size;
 
     String metadata() throws JSONException {
-        JSONObject asset = new JSONObject().put("name", "Shiqian-" + version + ".apk")
+        JSONObject asset = new JSONObject().put("name", fileName)
                 .put("size", size).put("digest", digest).put("browser_download_url", url).put("state", "uploaded");
         return new JSONObject().put("tag_name", "v" + version).put("body", notes)
                 .put("draft", false).put("prerelease", false).put("assets", new JSONArray().put(asset)).toString();
@@ -41,7 +42,8 @@ final class GitHubRelease {
     private GitHubRelease(String version, String notes, JSONObject asset) throws JSONException, Invalid {
         this.version = version;
         this.notes = notes.substring(0, Math.min(notes.length(), 1200));
-        url = SITE + "v" + version + "/" + asset.getString("name");
+        fileName = asset.getString("name");
+        url = SITE + "v" + version + "/" + fileName;
         size = asset.getLong("size");
         digest = asset.optString("digest");
         if (!url.equals(asset.optString("browser_download_url")) || !"uploaded".equals(asset.optString("state"))
@@ -61,19 +63,24 @@ final class GitHubRelease {
         return false;
     }
 
-    static GitHubRelease parse(JSONObject json, String installed) throws JSONException, Invalid {
+    static GitHubRelease parse(JSONObject json, PackageInfo installed) throws JSONException, Invalid {
         String tag = json.getString("tag_name");
         if (json.getBoolean("draft") || json.getBoolean("prerelease") || !tag.startsWith("v"))
             throw new Invalid("未找到正式版本");
         String version = tag.substring(1);
-        if (!newer(version, installed)) return null;
+        if (!newer(version, installed.versionName)) return null;
+        // Choose the installed variant before downloading, including when restoring cached metadata.
+        boolean parallel = "cn.shijian.shiqian.any".equals(installed.packageName);
+        if (!parallel && !"cn.shijian.shiqian".equals(installed.packageName))
+            throw new Invalid("此应用不支持正式版更新");
+        String expected = (parallel ? "Shiqian-Any-" : "Shiqian-") + version + ".apk";
         JSONArray assets = json.getJSONArray("assets");
         for (int i = 0; i < assets.length(); i++) {
             JSONObject asset = assets.getJSONObject(i);
-            if (("Shiqian-" + version + ".apk").equals(asset.optString("name")))
+            if (expected.equals(asset.optString("name")))
                 return new GitHubRelease(version, json.isNull("body") ? "" : json.optString("body").trim(), asset);
         }
-        throw new Invalid("新版尚未附上安装包，请稍后重试");
+        throw new Invalid(parallel ? "新版尚未提供拾签·Any 安装包" : "新版尚未附上安装包，请稍后重试");
     }
 
     static boolean allowed(URL url) {
@@ -114,7 +121,7 @@ final class GitHubRelease {
         throw new Invalid("GitHub 重定向次数过多");
     }
 
-    static GitHubRelease latest(String installed) throws IOException, JSONException {
+    static GitHubRelease latest(PackageInfo installed) throws IOException, JSONException {
         HttpsURLConnection c = open(API);
         try (InputStream in = c.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
