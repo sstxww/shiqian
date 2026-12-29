@@ -42,7 +42,7 @@ const loaded = id=>({op:'loaded',id,balanceURL:true});
 
 test('iOS：本地首页正常加载，宽度 320 也可查看额度，单独刷新保留 0 余额',async t=>{
   const p=await open(t,320);
-  assert.equal(await p.locator('.item').count(),7);
+  assert.equal(await p.locator('.item').count(),8);
   await p.click('#balances');
   await p.click('[aria-label="刷新额度freegg"]');
   const [job]=await calls(p,'open');
@@ -58,6 +58,27 @@ test('iOS：本地首页正常加载，宽度 320 也可查看额度，单独刷
   const restored=await open(t,390,{saved});
   assert.match(await restored.locator('.quota-caption').innerText(),/\$0.00/);
   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth),320);
+});
+test('iOS：从七站升级时新增 AnyRouter，独立查额不改签到进度',async t=>{
+  const first=await open(t);
+  const old=JSON.parse((await calls(first,'save')).filter(s=>s.key==='shiqian.v1').at(-1).value);
+  old.sites=old.sites.filter(s=>s.name!=='AnyRouter');
+  delete old.anyMigrated;
+  const p=await open(t,320,{saved:JSON.stringify(old)});
+  await p.click('#balances');
+  await p.click('[aria-label="刷新额度AnyRouter"]');
+  const [job]=await calls(p,'open');
+  assert.equal(job.url,'https://anyrouter.top/profile');
+  assert.equal(job.mode,'balance');
+  await events(p,loaded(job.id),'tick');
+  const [read]=await calls(p,'read');
+  assert.equal(read.balance,true);
+  await events(p,answer(read,{total:12.25,unit:'$'}));
+  const saved=JSON.parse((await calls(p,'save')).at(-1).value);
+  assert.equal(saved.sites.length,8);
+  assert.equal(saved.sites.find(s=>s.url===job.url).balance.total,12.25);
+  assert.equal(saved.history.length,0);
+  assert.equal(await p.locator('#count').innerText(),'0');
 });
 test('iOS：本机写入待确认记录后只提交一次，先确认签到再查额',async t=>{
   const p=await open(t);
@@ -104,12 +125,40 @@ test('iOS：存储失败、后台、取消、页面跳转及迟到回调不会�
     assert.equal(await p.locator('#count').textContent(),'0');
   }
 });
+test('iOS：网页按钮同样等存储回执，跳转、切后台、失败与重复回执不再点击',async t=>{
+  for (const operation of ['success','fail','navigate','background','cancel']) {
+    const p=await open(t);
+    await p.click('#batch');
+    const id=(await calls(p,'open'))[0].id;
+    await events(p,loaded(id),'tick');
+    const [r]=await calls(p,'read');
+    await events(p,answer(r,'web:reserve'),'tick');
+    const save=(await calls(p,'save')).at(-1);
+    assert.equal(JSON.parse(save.value).sites[0].via,'web');
+    assert.equal((await calls(p,'read')).length,1);
+    if (operation==='cancel') await p.click('#cancel');
+    if (operation==='navigate') await events(p,{op:'load',id},loaded(id));
+    if (operation==='background') await events(p,{op:'foreground',active:false},{op:'foreground',active:true});
+    const ack={op:'saved',ok:operation!=='fail',serial:save.serial};
+    await events(p,ack,ack,'tick');
+    const clicks=(await calls(p,'read')).filter(x=>x.phase==='click');
+    assert.equal(clicks.length,operation==='success'?1:0,operation);
+    if (clicks.length) {
+      await events(p,answer(clicks[0],'clicked'),ack,'tick');
+      const watch=(await calls(p,'read')).at(-1);
+      assert.equal(watch.phase,'watch');
+      await events(p,answer(watch,'done'),'tick');
+      assert.equal(await p.locator('#count').innerText(),'1');
+      assert.equal((await calls(p,'read')).filter(x=>x.phase==='click').length,1);
+    }
+  }
+});
 test('iOS：验证码继续排队，查额不触发重登，备用域名只发送明确绑定的页面',async t=>{
   const page='https://ps.air-outer.com/login';
   const seed={account:{state:'ready',page},saved:JSON.stringify({sites:[
     {name:'AgentRouter',url:page,label:''},{name:'AR',url:'https://agentrouter.org/login',label:''},
     {name:'freegg',url:'https://freegg.app/dashboard/',label:''}
-  ],history:[],flowMigrated:true})};
+  ],history:[],flowMigrated:true,anyMigrated:true})};
   const p=await open(t,390,seed);
   await p.click('#balances');
   await p.getByText('刷新全部额度').click();
@@ -128,7 +177,7 @@ test('iOS：验证码继续排队，查额不触发重登，备用域名只发�
   await p.locator('#sheetTitle').getByText('签到结果').or(p.getByRole('heading',{name:'签到结果'})).first().waitFor();
   assert.match(await p.locator('#body').innerText(),/需验证/);
 });
-test('预览：离线完成七站，依次处理两项手动操作，展示所有余额',async t=>{
+test('预览：离线完成八站，依次处理两项手动操作，展示所有余额',async t=>{
   const p=await browser.newPage({viewport:{width:1360,height:900}});
   t.after(()=>p.close());
   await p.context().setOffline(true);
@@ -139,12 +188,13 @@ test('预览：离线完成七站，依次处理两项手动操作，展示所�
   await f.getByText('模拟完成验证').click({timeout:5000});
   await f.getByText('模拟完成重登').click({timeout:5000});
   await f.locator('#close').click({timeout:4000});
-  assert.equal(await f.locator('#count').textContent(),'7');
+  assert.equal(await f.locator('#count').textContent(),'8');
   await p.locator('[data-act=balance]').click();
   await f.getByText('刷新全部额度').click();
   await f.locator('.balance-item').first().waitFor({timeout:6000});
-  assert.equal(await f.locator('.balance-value').count(),7);
+  assert.equal(await f.locator('.balance-value').count(),8);
   assert.equal(await f.locator('.balance-value').nth(4).textContent(),'$18.54');
+  assert.equal(await f.locator('.balance-item').filter({hasText:'AnyRouter'}).locator('.balance-value').innerText(),'$15.25');
 });
 
 test('iOS：按域名管理手动档案，额度核对前不写进档案，重开保留',async t=>{

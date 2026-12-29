@@ -51,7 +51,7 @@ async function load(url, responses) {
   }, responses);
 }
 const query = (phase = 'run', target = page.url(), label = '') =>
-  page.evaluate(probe + '(...' + JSON.stringify([target, label, phase === 'run', phase]) + ')');
+  page.evaluate(probe + '(...' + JSON.stringify([target, label, phase === 'run' || phase === 'click', phase]) + ')');
 const events = () => page.evaluate(() => ({ calls: window.calls, clicks: window.clicks }));
 async function expectState(expected, phase = 'run') {
   let state;
@@ -97,10 +97,14 @@ test('已签、余额已满和未开放只进行一次查询，不会领邀请�
 });
 test('未提交时接口格式改变可退回网页，用户指定按钮时不走接口', async () => {
   await load(casa, [{}]);
-  await expectState('clicked');
+  await expectState('web:reserve');
+  assert.equal((await events()).clicks, 0);
+  assert.equal(await query('click'), 'clicked');
   assert.equal((await events()).clicks, 1);
   await load(casa, [casaReady]);
-  assert.equal(await query('run', casa, '立即签到'), 'clicked');
+  assert.equal(await query('run', casa, '立即签到'), 'web:reserve');
+  assert.deepEqual(await events(), { calls: [], clicks: 0 });
+  assert.equal(await query('click', casa, '立即签到'), 'clicked');
   assert.deepEqual(await events(), { calls: [], clicks: 1 });
 });
 test('延迟状态返回、登录页、验证码或导航改变不能触发后台提交', async () => {
@@ -125,6 +129,14 @@ test('接口限流、未登录与验证都停止，不回退到网页提交', as
     await expectState('api:' + wanted);
     assert.deepEqual(await events(), { calls: [['GET', '/redeem/checkin']], clicks: 0 });
   }
+});
+test('接口等待本机回执时跨过北京时间零点，不把昨天的确认用于今天', async () => {
+  await load(casa, [casaReady, {checked_in:true}]);
+  await page.clock.setFixedTime(new Date('2026-12-12T15:59:59Z'));
+  await expectState('api:reserve');
+  await page.clock.setFixedTime(new Date('2026-12-12T16:00:01Z'));
+  await query('issue');
+  assert.deepEqual(await events(), {calls:[['GET','/redeem/checkin']],clicks:0});
 });
 test('提交断网后只读核对，结果不明不再走网页，重开仍只查询', async () => {
   for (const credited of [true, false]) {

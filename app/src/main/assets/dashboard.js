@@ -16,7 +16,7 @@ const presets = [
 const siteIcons = {
   'xingchiapi.com': 'star', 'apikey.casa': 'fish', 'sub.omniai.cc': 'infinity',
   'openminds.one': 'planet', 'freegg.app': 'leaf', 'agentrouter.org': 'route', 'ps.air-outer.com': 'route',
-  'ai.chatflowsai.com': 'flow'
+  'ai.chatflowsai.com': 'flow', 'anyrouter.top': 'compass'
 };
 const labels = {
   done: '已签到', manual: '手动记录', login: '需登录', verify: '需验证', ready: '待签到',
@@ -64,18 +64,27 @@ const webSupported = profileWindows && window.Shiqian.isolatedAgentWeb();
 const isolationHint = '当前 WebView 无法隔离账号，请更新 Android System WebView 后重试';
 const webAccounts = site => profileWindows && window.Studio ? Studio.webProfiles(site) : [];
 let bindings = [];
+let bindingsReady = false;
 let agent = 'off';
 let boundPage = '';
 function syncAccount() {
   try {
     if (multiAgent) {
-      bindings = JSON.parse(window.Shiqian.agentAccounts()).filter(b => agentPages.includes(b.page));
+      const list = JSON.parse(window.Shiqian.agentAccounts());
+      if (!Array.isArray(list) || !list.every(b => b && b.id && agentPages.includes(b.page))) throw Error();
+      bindings = list;
+      bindingsReady = true;
       return;
     }
     agent = window.Shiqian.agentState();
     boundPage = agent === 'off' ? '' : window.Shiqian.agentPage();
   } catch (_) {
-    if (multiAgent) return; // A temporarily unavailable bridge must not detach existing profiles.
+    if (multiAgent) {
+      // Missing data cannot authorize a sign-in or prove that a binding was removed.
+      bindingsReady = false;
+      bindings = [];
+      return;
+    }
     agent = 'off';
     boundPage = '';
   }
@@ -233,7 +242,8 @@ function record(site, result, via = '', profile = null) {
   site.via = via;
   site.lastDay = period;
   if (result === 'unconfirmed') site.submittedDay = period;
-  if (processed(result) || ['failed', 'full', 'disabled'].includes(result)) site.submittedDay = '';
+  // A manual mark can be undone. A failed lookup says nothing about an earlier submission.
+  if ((processed(result) && result !== 'manual') || ['full', 'disabled'].includes(result)) site.submittedDay = '';
   if (processed(result)) {
     site.signed = period;
     site.outcome = result;
@@ -315,7 +325,8 @@ function render() {
       entry.querySelector('.copy').append(caption);
     } else if (site.balance && balanceSupported(site) && !data.hideBalances) {
       const caption = node('span', 'quota-caption');
-      caption.append(node('b', '', money(site.balance)), node('span', '', snapshotTime(site.balance)));
+      caption.append(node('b', '', money(site.balance)),
+        node('span', '', (site.balanceIssue ? '上次 ' : '') + snapshotTime(site.balance)));
       entry.querySelector('.copy').append(caption);
       if (!detail && !job) entry.querySelector('small').hidden = true;
     }
@@ -574,6 +585,10 @@ function configureAgent(site) {
   if (page && !job) window.Shiqian.configureAgent(page);
 }
 function forgetAgent(site) {
+  if (multiAgent && agentEntry(site) && !bindingsReady) {
+    toast('暂时无法读取账号，请在多账号页重新读取后再操作');
+    return false;
+  }
   if (!enrolled(site)) {
     if (profileWindows && agentEntry(site)) Studio.resetPage(site);
     return true;
@@ -712,6 +727,16 @@ function edit(site) {
   const link = field('签到页地址', site && site.url, 'https://example.com/checkin', 1500);
   link.input.inputMode = 'url';
   const buttonText = field('签到按钮文字（可选）', site && site.label, '留空自动识别，例如「立即签到」', 48);
+  const hint = node('p', 'help', site && agentEntry(site) ? 'AgentRouter 按域名识别，无需指定按钮文字。更改域名会删除原域名已保存的重登信息。' :
+    '请填写登录后的签到页。指定文字时，只点击与之完全相同的按钮。');
+  const reward = node('div');
+  reward.append(node('p', 'help', 'JarvisAI 每天的奖励可能不同。填「签到领取」可匹配当天的美元金额，填完整文字则只匹配指定金额。'),
+    button('匹配当天奖励金额', 'option account', () => { buttonText.input.value = '签到领取'; }));
+  link.input.oninput = () => {
+    reward.hidden = !/^(?:https:\/\/)?jarvisai\.to\/custom\/perks\/?$/.test(link.input.value.trim());
+    hint.hidden = !reward.hidden;
+  };
+  link.input.oninput();
   const error = node('p', 'error');
   const save = () => {
     const title = name.input.value.trim();
@@ -747,9 +772,7 @@ function edit(site) {
     closeSheet();
     render();
   };
-  sheet(site ? '编辑站点' : '自定义站点', name.label, link.label, buttonText.label,
-    node('p', 'help', site && agentEntry(site) ? 'AgentRouter 按域名识别，无需指定按钮文字。更改域名会删除原域名已保存的重登信息。' :
-      '请填写登录后的签到页。指定文字时，只点击与之完全相同的按钮。'),
+  sheet(site ? '编辑站点' : '自定义站点', name.label, link.label, buttonText.label, reward, hint,
     error, button('保存', 'primary', save));
 }
 

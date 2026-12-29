@@ -302,7 +302,7 @@ public final class MainActivity extends Activity {
         if (sites.get(sender.requestId) != sender) return;
         home.evaluateJavascript("window.siteSubmitted(" + sender.requestId + "," +
                 (api ? "'api'" : "'web'") + ")", saved -> {
-            if (api && sites.get(sender.requestId) == sender) sender.reserved("true".equals(saved));
+            if (sites.get(sender.requestId) == sender) sender.reserved("true".equals(saved));
         });
     }
 

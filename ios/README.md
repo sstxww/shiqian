@@ -4,6 +4,8 @@
 
 ## 不用 iPhone 也能试
 
+本分支在原有七站之外加入了 AnyRouter 个人资料页签到与查额。运行下方的预览生成命令，打开 `dist/Shiqian-iOS-preview.html` 即可查看八站版本，演示进度从 2/8 变为 6/8，完成两项手动操作后为 8/8。以下下载链接和真机说明对应已发布的七站 Beta 1。
+
 下载 [离线交互预览](https://github.com/DALAODAN123/shiqian/releases/download/ios-v1.4.1-beta.1/Shiqian-iOS-preview.html)，保存后用 Chrome 或 Edge 打开。无需启动本地服务，也不用输入账号或 API Key。演示使用虚拟数据，不会请求真实站点。
 
 1. 点「一键签到」，进度从 2/7 变为 5/7。在结果里依次模拟验证和重登，完成后可以看到 7/7。

@@ -32,9 +32,14 @@ async function render(url, html) {
 }
 
 async function check(target, expected, click = true, custom = '') {
-  const args = JSON.stringify([target, custom, click]);
+  const probe = phase => page.evaluate(inspect + '(...' + JSON.stringify([target,custom,click,null,phase]) + ')');
   const count = await page.evaluate(() => window.clicked.length);
-  assert.equal(await page.evaluate(inspect + '(...' + args + ')'), expected);
+  const first = await probe(click ? 'run' : 'watch');
+  assert.equal(await page.evaluate(() => window.clicked.length), count);
+  if (expected === 'clicked') {
+    assert.equal(first, 'web:reserve');
+    assert.equal(await probe('click'), 'clicked');
+  } else assert.equal(first, expected);
   assert.equal(await page.evaluate(() => window.clicked.length), count + Number(expected === 'clicked'));
 }
 
@@ -208,8 +213,71 @@ test('自定义文字只按字面匹配，不触发登录或付款', async () =>
 });
 
 const anyUrl = 'https://anyrouter.top/profile';
+const perks = 'https://jarvisai.to/custom/perks';
+test('JarvisAI 本人选择浮动奖励后按当天金额匹配，指定完整金额仍精确匹配', async () => {
+  for (const amount of ['$300', '$320', '$1,200.25']) {
+    await render(perks, '<button id="claim">签到领取 ' + amount + '</button><button>邀请奖励 $500</button>');
+    await check(perks, 'ready', false, '签到领取');
+    await check(perks, 'clicked', true, '签到领取');
+    assert.deepEqual(await page.evaluate(() => clicked), ['claim']);
+  }
+  await render(perks, '<button>签到领取 $320</button>');
+  await check(perks, 'wait', true, '签到领取 $300');
+  await check(perks, 'clicked', true, '签到领取 $320');
+  await render(perks, '<div role="status">签到成功，已领取 $320</div>');
+  await check(perks, 'done', false, '签到领取');
+});
+test('JarvisAI 拒绝非指定路径、多个按钮、账单、无效金额和无关操作', async () => {
+  for (const url of [other, perks + '/archive', 'https://jarvisai.to:8443/custom/perks', 'https://example.test/custom/perks']) {
+    await render(url,'<button>签到领取 $300</button>');
+    await check(url,'wait',true,'签到领取');
+  }
+  for (const html of ['<button>签到领取 $300</button><button>签到领取 $320</button>',
+    '<div data-history><button>签到领取 $300</button></div>', '<button disabled>签到领取 $320</button>',
+    '<button>签到领取 $0.00</button>', '<button>签到领取 $2,30</button>', '<button>签到领取 -$300</button>',
+    '<button>充值后签到领取 $300</button>', '<button>签到领取 $300 并购买套餐</button>',
+    '<a href="/pay"><button>签到领取 $300</button></a>']) {
+    await render(perks, html);
+    await check(perks,'wait',true,'签到领取');
+  }
+});
 const anyCard = '<div data-slot="card"><div><button id="expand"><h3>每日签到</h3>每日签到可获得随机额度奖励</button>' +
   '<button id="today">立即签到</button></div><div>已签到</div><button>签到</button></div>';
+const actionPhase = phase => page.evaluate(inspect + '(...' + JSON.stringify([anyUrl, '', true, null, phase]) + ')');
+test('网页签到必须先留待确认记录，核准一次只点一次', async () => {
+  await render(anyUrl, anyCard);
+  assert.equal(await actionPhase('run'), 'web:reserve');
+  assert.deepEqual(await page.evaluate(() => clicked), []);
+  assert.equal(await actionPhase('click'), 'clicked');
+  await actionPhase('click');
+  await actionPhase('watch');
+  await actionPhase('check');
+  assert.deepEqual(await page.evaluate(() => clicked), ['today']);
+});
+test('网页等待本机保存期间，按钮被替换、验证弹出或页面跳转均取消点击', async () => {
+  for (const change of ['replace', 'verify', 'navigate', 'disabled', 'dialog']) {
+    await render(anyUrl, anyCard);
+    assert.equal(await actionPhase('run'), 'web:reserve');
+    await page.evaluate(op => {
+      const action = document.querySelector('#today');
+      if (op === 'replace') action.replaceWith(action.cloneNode(true));
+      if (op === 'verify') document.body.insertAdjacentHTML('beforeend','<input autocomplete="one-time-code">');
+      if (op === 'navigate') history.pushState(null, '', '/other');
+      if (op === 'disabled') action.disabled = true;
+      if (op === 'dialog') document.body.insertAdjacentHTML('beforeend','<div role="dialog">处理中</div>');
+    }, change);
+    await actionPhase('click');
+    assert.deepEqual(await page.evaluate(() => clicked), [], change);
+  }
+});
+test('网页等待本机保存期间跨过北京时间午夜时不执行旧点击', async () => {
+  await render(anyUrl, anyCard);
+  await page.clock.setFixedTime(new Date('2026-12-12T15:59:59Z'));
+  assert.equal(await actionPhase('run'), 'web:reserve');
+  await page.clock.setFixedTime(new Date('2026-12-12T16:00:01Z'));
+  assert.equal(await actionPhase('click'), 'unconfirmed');
+  assert.deepEqual(await page.evaluate(() => clicked), []);
+});
 test('AnyRouter 仅点击当天按钮，已签、历史、只核对与验证分别处理', async () => {
   await render(anyUrl, anyCard);
   await check(anyUrl, 'ready', false);

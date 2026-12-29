@@ -54,7 +54,7 @@ async function fixture(url, results = []) {
   },{url,flow,results});
 }
 const read = (url, fresh=false) => page.evaluate(quota + '(...' + JSON.stringify([url,fresh]) + ')');
-const inspect = (phase='run') => page.evaluate(check + '(...' + JSON.stringify([flow,phase==='run',phase]) + ')');
+const inspect = (phase='run') => page.evaluate(check + '(...' + JSON.stringify([flow,phase==='run'||phase==='click',phase]) + ')');
 const log = () => page.evaluate(() => [window.calls,window.clicks]);
 async function poll(call) {
   for (let n = 0; n < 40; n++) {
@@ -96,7 +96,9 @@ test('页面回退仅允许匹配本轮周期、可签到状态及带金额的�
   });
   assert.equal(await inspect(),'wait');
   await frame.evaluate(() => { document.querySelector('#btn').textContent='签到领取 50 额度'; });
-  assert.equal(await inspect(),'clicked');
+  assert.equal(await inspect(),'web:reserve');
+  assert.deepEqual(await log(),[[],0]);
+  assert.equal(await inspect('click'),'clicked');
   await frame.evaluate(() => { document.querySelector('#statusBadge').textContent='本轮已签到'; });
   assert.equal(await inspect('watch'),'done');
   assert.deepEqual(await log(),[[],1]);
@@ -215,6 +217,41 @@ test('余额端拒绝不受支持的地址、过期登录和不明确数字', as
   assert.equal(await read(agent),'wait');
 });
 
+test('余额行同时展示两个金额、隐藏旧值或骨架屏时，不采集错误余额', async () => {
+  for (const url of [agent,'https://anyrouter.top/profile']) {
+    await fixture(url);
+    for (const html of [
+      '<div>当前余额</div><div>$1<br>$300</div>',
+      '<div style="opacity:0"><div>当前余额</div><div>$20</div></div>',
+      '<div>当前余额</div><div><strong style="opacity:0">$31</strong></div>',
+      '<div>当前余额</div><div><span aria-hidden="true">$31</span></div>',
+      '<div>当前余额</div><div><span class="animate-pulse">$0</span></div>',
+      '<div class="skeleton"><div>当前余额</div><div>$0</div></div>'
+    ]) {
+      await page.evaluate(html => {document.body.innerHTML=html;},html);
+      assert.equal(await read(url),'wait',html);
+    }
+    await page.evaluate(()=>{document.body.innerHTML='<div>当前余额</div><div>$0.00</div>';});
+    assert.deepEqual(await read(url),{total:0,unit:'$'});
+    await page.evaluate(()=>{document.body.innerHTML='<div>当前余额</div><div><i aria-hidden="true"></i><strong>3.75</strong> usd</div>';});
+    assert.deepEqual(await read(url),{total:3.75,unit:'$'});
+  }
+});
+test('接口无读数时，页眉中不可见或加载中的金额不能覆盖上次余额', async () => {
+  const url = tests[0];
+  await fixture(url,[{}]);
+  await page.evaluate(()=>document.body.insertAdjacentHTML('beforeend','<header><span>$8</span></header>'));
+  assert.deepEqual(await poll(()=>read(url)),{total:8,unit:'$'});
+  for (const html of ['<header style="opacity:0"><span>$12</span></header>',
+    '<header><strong aria-busy="true">$12</strong></header>',
+    '<header><button><span class="skeleton">$12</span></button></header>']) {
+    await page.evaluate(body => {document.body.innerHTML=body;},html);
+    assert.equal(await read(url),'wait');
+  }
+  await page.evaluate(()=>{document.body.innerHTML='<header><span>$12</span></header>';});
+  assert.deepEqual(await poll(()=>read(url)),{total:12,unit:'$'});
+  assert.deepEqual(await log(),[[['GET','/auth/me']],0]);
+});
 test('AnyRouter 只读个人页当前余额，排除签到奖励和总用量', async () => {
   const url = 'https://anyrouter.top/profile';
   await fixture(url);

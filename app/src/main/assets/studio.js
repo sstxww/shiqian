@@ -137,6 +137,7 @@ window.Studio = (() => {
   }
   function syncVault(changed = false) {
     if (multiAgent) {
+      if (!bindingsReady) return;
       for (const p of state.profiles) {
         // Keep the old profile ID and its AI configuration links intact.
         if (p.vault && !p.slot) p.slot = 'legacy';
@@ -228,6 +229,9 @@ window.Studio = (() => {
   }
   function accounts(site,settings=false) {
     syncAccount();
+    if (multiAgent && !bindingsReady) return sheet('多账号管理',
+      help('暂时无法读取账号列表。已保留原有账号档案和网页窗口。'),
+      primary('重新读取', () => { accounts(site, settings); render(); }));
     syncVault();
     const page = agentPage(site);
     if (multiAgent) return androidAccounts(site,settings);
@@ -558,7 +562,7 @@ window.Studio = (() => {
   }
   function pump() {
     const b = batch;
-    while (b && batch === b && b.index < b.tasks.length && b.active.size < b.c.limit) {
+    while (b && batch === b && !b.paused && b.index < b.tasks.length && b.active.size < b.c.limit) {
       const task = b.tasks[b.index++];
       const seq = ++sequence;
       b.active.set(seq, task);
@@ -566,6 +570,7 @@ window.Studio = (() => {
       try { Shiqian.aiRequest(JSON.stringify({ id, base, timeout, seq, type: b.fetch ? 'models' : type, model: task.model, prompt: task.prompt })); }
       catch (_) { setTimeout(() => receive(seq, { error: '应用请求失败' }), 0); }
     }
+    if (b && batch === b) updateProgress(b);
   }
   function progress() {
     const b = batch;
@@ -573,21 +578,35 @@ window.Studio = (() => {
     status.id = 'aiProgress';
     const meter = node('progress', 'ai-meter');
     meter.max = b.tasks.length;
-    sheet(b.fetch ? '拉取模型' : '正在测试', help(b.c.name), status, meter,
-      button('停止', 'primary danger', () => {
-        if (batch !== b) return;
-        Shiqian.stopAi();
-        b.active.clear();
-        end(b, true);
-      }));
+    const remaining = help('');
+    remaining.id = 'aiRemaining';
+    const pause = small('暂停发送', () => {
+      if (batch !== b || b.ending) return;
+      b.paused = !b.paused;
+      pump();
+    });
+    pause.id = 'aiPause';
+    const stop = button('停止', 'mini danger', () => {
+      if (batch !== b || b.ending) return;
+      Shiqian.stopAi();
+      b.active.clear();
+      end(b, true);
+    });
+    sheet(b.fetch ? '拉取模型' : '正在测试', help(b.c.name), status, meter, remaining,
+      group('studio-bar ai-controls', pause, stop));
     updateProgress(b);
   }
   function updateProgress(b) {
-    const text = `${b.done} / ${b.tasks.length} · 失败 ${b.failures}`;
+    const text = (b.paused ? '已暂停 · ' : '') + `${b.done} / ${b.tasks.length} · 失败 ${b.failures}`;
     $('aiCenter').lastElementChild.textContent = text;
     if ($('aiProgress')) {
+      $('sheetTitle').textContent = b.fetch ? '拉取模型' : b.paused ? '已暂停发送' : '正在测试';
       $('aiProgress').textContent = text;
       $('body').querySelector('progress').value = b.done;
+      $('aiRemaining').textContent = `进行中 ${b.active.size} · 未发送 ${b.tasks.length - b.index}` +
+        (b.paused && b.active.size ? '，已发出的请求会继续接收结果。' : '');
+      $('aiPause').hidden = b.fetch || b.index === b.tasks.length;
+      $('aiPause').textContent = b.paused ? '继续发送' : '暂停发送';
     }
   }
   function receive(seq, response) {
@@ -611,8 +630,7 @@ window.Studio = (() => {
       b.writes.push(history(c.id, entry).catch(() => { b.storageError = true; }));
     }
     b.done++;
-    updateProgress(b);
-    if (b.done === b.tasks.length) end(b, false);
+    if (b.done === b.tasks.length) { updateProgress(b); end(b, false); }
     else pump();
   }
   async function end(b, stopped) {
@@ -637,14 +655,23 @@ window.Studio = (() => {
     try { items = run ? run.items : await history(c.id); }
     catch (_) { marker.textContent = '读取记录失败'; return; }
     if (!marker.isConnected) return;
-    const failures = items.filter(r => r.error && r.base === c.base && r.type === c.type);
+    const compatible = r => r.base === c.base && r.type === c.type;
+    const renamed = r => r.returned && r.returned !== r.model;
     const retry = rows => launch(c, rows.map(({ model, prompt, title }) => ({ model, prompt, title })));
-    const rows = [bar(back(() => detail(c)), run && small('测试记录', () => results(c)),
-      failures.length && small(`重试失败 · ${failures.length} 次`, () => retry(failures))),
+    const rows = [bar(back(() => detail(c)), run && small('测试记录', () => results(c))),
       help(run ? `完成 ${run.done} / ${run.tasks.length} · 失败 ${run.failures}` : `最近 ${items.length} 条 · 最多保留 100 条`),
-      help('返回名称由服务提供，无法证明实际模型。仅可向相同地址和协议重试。')];
+      help('返回名称由服务提供，无法证明实际模型。只重试当前显示且地址、协议相同的记录。')];
+    if (run && run.stopped) rows.push(help(`已发出未收到结果 ${run.index - run.done} · 未发送 ${run.tasks.length - run.index}。已发出的请求仍可能计费。`));
+    const actions = bar();
+    const cards = [];
+    const search = field('搜索测试结果', '', 'text', 256);
+    search.input.placeholder = '模型、提示词名称或 HTTP 状态';
+    const filters = bar();
+    const empty = help('没有匹配的测试结果');
+    if (items.length > 1) rows.push(search.label, filters);
+    rows.push(actions);
     for (const r of items) {
-      const mismatch = r.returned && r.returned !== r.model;
+      const mismatch = renamed(r);
       const details = node('details', 'studio-card');
       const summary = node('summary');
       summary.append(node('strong', '', r.model + ' · ' + r.title), help(`${r.error ? '失败' : '收到回复'} · ${r.ms || 0} ms · HTTP ${r.http || '—'}`),
@@ -654,10 +681,34 @@ window.Studio = (() => {
       if (r.error) details.append(node('p', 'error', r.error));
       if (r.answer) details.append(node('strong', '', '原始回复'), node('pre', '', r.answer));
       if (r.usage) details.append(help('Token　' + Object.entries(r.usage).map(([k, v]) => `${k} ${v}`).join(' · ')));
-      if (r.base === c.base && r.type === c.type) details.append(small('重试此条 · 1 次', () => retry([r])));
+      if (compatible(r)) details.append(small('重试此条 · 1 次', () => retry([r])));
       details.open = items.length === 1;
+      cards.push(details);
       rows.push(details);
     }
+    const modes = [['全部', () => true], ['仅失败', r => r.error], ['名称不一致', renamed]];
+    let mode = 0;
+    function filterResults() {
+      const query = search.value().toLowerCase();
+      const visible = items.filter((r, i) => {
+        const show = modes[mode][1](r) && [r.model, r.returned, r.title, r.http]
+          .some(value => String(value || '').toLowerCase().includes(query));
+        cards[i].hidden = !show;
+        return show;
+      });
+      empty.hidden = !items.length || visible.length > 0;
+      Array.from(filters.children).forEach((b, i) => b.setAttribute('aria-pressed', String(i === mode)));
+      const failures = visible.filter(r => r.error && compatible(r));
+      actions.textContent = '';
+      if (failures.length) actions.append(small(`重试失败 · ${failures.length} 次`, () => retry(failures)));
+    }
+    modes.forEach(([name, match], i) => filters.append(small(name + ' · ' + items.filter(match).length, () => {
+      mode = i;
+      filterResults();
+    })));
+    search.input.oninput = filterResults;
+    filterResults();
+    rows.push(empty);
     if (!run && items.length) rows.push(button('清空测试记录', 'option danger', () => confirmAction('清空测试记录？', c.name, async () => {
       try { await history(c.id, null); } catch (_) { return toast('清空失败'); }
       if (lastRun && lastRun.c === c) lastRun = null;

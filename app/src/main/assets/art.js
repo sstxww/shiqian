@@ -63,6 +63,13 @@ function paintIcon(canvas) {
     case 'wallet': stroke('M20 8H5A2.5 2.5 0 0 1 5 3H18V8M2.5 5.5V18Q2.5 21 5.5 21H20V17M20 8V12M21 12H16A2.5 2.5 0 0 0 16 17H21Z'); break;
     case 'refresh': stroke('M20.5 4V10H14.5M3.5 20V14H9.5M4.1 9A8.4 8.4 0 0 1 19.9 9.2M19.9 15A8.4 8.4 0 0 1 4.1 14.8'); break;
     case 'enter': stroke('M8 4L16 12L8 20'); break;
+    case 'compass':
+      dot(12, 12, 10, '#267bb0');
+      dot(12, 12, 8, '#eaf9ff');
+      fill('#ee8344', 'M17 6L14 14L10 10Z');
+      fill('#226992', 'M7 18L10 10L14 14Z');
+      dot(12, 12, 1.25, 'white');
+      break;
     case 'route':
       ctx.strokeStyle = '#58517d';
       ctx.lineWidth = 2.7;

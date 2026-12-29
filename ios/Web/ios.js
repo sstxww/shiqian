@@ -40,6 +40,7 @@
     if (status === 'ready' && t.busy) return;
     if (isFinal(status) && t.busy) return finish(t,status);
     t.inFlight = 0;
+    t.waiting = 0;
     t.busy = false;
     t.status = status;
     t.deadline = 0;
@@ -65,15 +66,15 @@
       return;
     }
     if (typeof value !== 'string' || value === 'wait') return;
-    if (value === 'api:reserve' || value === 'clicked') {
+    if (value === 'api:reserve' || value === 'web:reserve') {
       if (t.issued || !t.busy) return;
       t.issued = true;
-      t.via = value === 'clicked' ? 'web' : 'api';
+      t.via = value === 'web:reserve' ? 'web' : 'api';
       t.deadline = Date.now() + 11500;
       // Persist the pending marker before giving the site permission to submit.
       const before = serial;
       if (!window.siteSubmitted(t.id,t.via) || before === serial) return settle(t,'unconfirmed');
-      if (t.via === 'api') t.waiting = serial;
+      t.waiting = serial;
       controls(t, '正在等待站点确认');
       return;
     }
@@ -179,13 +180,18 @@
     if (e.op === 'changed') return window.accountChanged(e.page);
     if (e.op === 'foreground') {
       foreground = e.active;
+      if (!foreground) for (const t of tasks.values()) {
+        t.inFlight = 0;
+        t.waiting = 0;
+      }
       if (foreground) window.onForeground();
       return;
     }
     if (e.op === 'saved') {
       for (const t of tasks.values()) if (t.waiting === e.serial) {
         t.waiting = 0;
-        if (e.ok && foreground && t.loaded) check(t,'issue');
+        if (e.ok && foreground && t.loaded && t.busy && Date.now() < t.deadline)
+          check(t,t.via === 'web' ? 'click' : 'issue');
         else settle(t,'unconfirmed');
       }
       return;
@@ -193,7 +199,7 @@
     const t = tasks.get(e.id);
     if (!t) return;
     switch (e.op) {
-      case 'load': t.loaded = false; t.inFlight = 0; break;
+      case 'load': t.loaded = false; t.inFlight = 0; t.waiting = 0; break;
       case 'loaded': t.loaded = true; t.balanceURL = e.balanceURL; break;
       case 'reply':
         if (t.inFlight && t.inFlight === e.ticket) {

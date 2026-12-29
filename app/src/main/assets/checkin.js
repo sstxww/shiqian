@@ -1,4 +1,8 @@
 (function inspectCheckin(targetUrl, customLabel, allowClick, dailyApi, phase) {
+  // Consume the one-shot reservation even if a new prompt or navigation blocks this click.
+  const webKey = Symbol.for('cn.shijian.shiqian.button');
+  const reserved = phase === 'click' && document[webKey];
+  if (phase === 'click') delete document[webKey];
   let target;
   try {
     target = new URL(targetUrl);
@@ -55,7 +59,16 @@
     if (!enabled(button)) return 'wait';
     const dialogs = 'dialog[open], [aria-modal="true"], [role="dialog"]';
     if (shown(dialogs).some(el => !el.contains(button))) return 'wait';
-    if (allowClick !== true) return 'ready';
+    if (allowClick !== true || !['run', 'click'].includes(phase)) return 'ready';
+    const label = button.tagName === 'INPUT' ? button.value : text(button);
+    const shift = target.href === 'https://ai.chatflowsai.com/custom/daily-checkin' ? -4 : 8;
+    const period = Math.floor((Date.now() + shift * 3600000) / 86400000);
+    if (phase === 'run') {
+      document[webKey] = { button, label, period, url: location.href };
+      return 'web:reserve';
+    }
+    if (!reserved || reserved.button !== button || reserved.label !== label ||
+        reserved.url !== location.href || reserved.period !== period) return 'unconfirmed';
     button.click();
     return 'clicked';
   }
@@ -178,9 +191,16 @@
   if (status) return status;
 
   const custom = typeof customLabel === 'string' ? customLabel.trim() : '';
+  const variableReward = target.origin === 'https://jarvisai.to' && path(target) === '/custom/perks' &&
+    !target.search && !target.hash && custom === '签到领取';
   const otherAction = /登录|登陆|注册|退出|授权|充值|购买|支付|兑换|订阅|转账|提现|抽奖|删除|注销|清空|重置|下单|付款|log[ -]?(in|out)|sign[ -]?(in|out|up)|buy|order|pay|charge|top[ -]?up|redeem|subscribe|delete|remove|withdraw/i;
   function matches(label) {
     if (!label || otherAction.test(label)) return false;
+    if (variableReward && label !== custom) {
+      const reward = label.match(/^签到领取\s*\$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)$/);
+      const amount = reward && Number(reward[1].replace(/,/g, ''));
+      return Number.isFinite(amount) && amount > 0;
+    }
     if (custom) return label === custom && !/^(?:确认|确定|提交|继续|下一步|同意|confirm|submit|next|continue)$/i.test(label);
     if (star) return /^(?:签到领\s*|Check in for )\$?\d+(?:,\d{3})*(?:\.\d+)?$/i.test(label);
     if (casa) return label === '立即签到';
@@ -190,6 +210,7 @@
   const controls = scope.querySelectorAll('button, input[type="button"], input[type="submit"], [role="button"]:not(input), a[href="#"]');
   const candidates = Array.from(controls).filter(el => {
     if (!enabled(el)) return false;
+    if (variableReward && el.closest('tr, [role="row"], [data-history]')) return false;
     const link = el.closest('a[href]');
     if (link && link.getAttribute('href') !== '#') return false;
     if (el.form && el.type === 'submit') {

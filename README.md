@@ -1,21 +1,36 @@
-# 拾签 Android 1.4.4
+# 拾签 Android 1.4.5
 
 [本仓库的安卓发布页](https://github.com/sstxww/shiqian/releases) · [上游项目](https://github.com/DALAODAN123/shiqian)
 
-新增第八个预设站点 [AnyRouter](https://anyrouter.top/profile)，支持单站签到、一键签到、每日首开签到和查询余额。
+这是当前源码版本。手机自动更新只跟随本仓库的正式发布，推送代码不会触发升级。
+
+## 1.4.5 使用变化
+
+- 签到接口和网页按钮都先在本机保存待确认记录。页面跳转、跨签到周期或按钮变化时，不再执行上次准备的点击。核对失败或撤销手动记录后，原有待确认状态继续保留。
+- 查额时遇到多行金额、隐藏的旧值或加载占位符，保留原读数和时间，首页标注「上次」。登录过期仍清除旧金额。
+- AgentRouter 账号列表读取失败时保留本地档案和独立窗口。进入「多账号」点「重新读取」即可重新核对。
+- AI 批量测试可暂停和继续发送。支持按请求或返回的模型名、提示词名称、HTTP 状态搜索结果，筛选失败或名称不一致的记录。
+
+### JarvisAI 浮动签到奖励
+
+在「添加站点」或「编辑站点」中填写 [JarvisAI 福利页](https://jarvisai.to/custom/perks)，点「匹配当天奖励金额」再保存。这样按钮文字为 `签到领取`，可匹配 `签到领取 $300`、`签到领取 $320` 等当天金额。仅在此站点的福利页生效。存在多个候选按钮时不自动点击。已填的完整金额仍按原文字精确匹配，不会自动改写。
+
+### AnyRouter
+
+第八个预设站点 [AnyRouter](https://anyrouter.top/profile) 支持单站签到、一键签到、每日首开签到和查询余额。
 
 1. 首次点「AnyRouter」在拾签里登录。若登录后停在控制台，点「回签到页」。
 2. 点底部「检查并签到」。拾签只操作个人资料内「每日签到」卡片的「立即签到」，根据当天按钮的「已签到」状态记录结果。遇到人机验证请在页面内完成。
 3. 开启「每日首开签到」后，次日起每天首次打开或返回拾签时自动处理。完全关闭应用时不会在后台运行。登录过期需重新登录。
 4. 「查看额度」读取个人资料页当前余额，不会提交签到。原有同域名站点会保留。如使用了其他路径，请编辑站点改为上面的个人资料地址并清空自定义按钮文字。
 
-**升级提示**　应用标识为 `cn.shijian.shiqian`，版本号 11，最低 Android 7.0。本仓库使用与 sstxww 1.4.1 相同的证书，更新只检查本仓库的正式发布。上游同包名使用不同签名，无法直接覆盖。为保留数据，请勿卸载或清除原应用。独立试用包「拾签·Any」使用单独的应用目录，不共享登录信息。
+**升级提示**　应用标识为 `cn.shijian.shiqian`，版本号 12，最低 Android 7.0。升级需要与已安装版本使用相同证书。上游同包名使用不同签名，无法直接覆盖。为保留数据，请勿卸载或清除原应用。独立试用包「拾签·Any」使用单独的应用目录，不共享登录信息。
 
 ## iPhone 测试版
 
 [拾签 iOS 1.4.1 Beta 1](https://github.com/DALAODAN123/shiqian/releases/tag/ios-v1.4.1-beta.1) · [离线交互预览](https://github.com/DALAODAN123/shiqian/releases/download/ios-v1.4.1-beta.1/Shiqian-iOS-preview.html) · [构建与测试说明](ios/README.md)
 
-适配 iOS 16 及以上版本。支持七站签到、额度查询、AgentRouter 多账号和 AI 批量测试。iOS 版只检查测试版更新，需手动签名安装。**IPA 未签名，暂未在真实 iPhone 上验证**。电脑上可以下载 HTML 预览，用模拟数据试用。欢迎提交真机反馈和 PR。
+适配 iOS 16 及以上版本。以上链接为已发布的七站 Beta 1，本分支的 iOS 工程与本地演示已经加入 AnyRouter。iOS 版只检查测试版更新，需手动签名安装。**IPA 未签名，暂未在真实 iPhone 上验证**。电脑上可以打开 HTML 预览，用模拟数据试用。
 
 ## 贡献者
 
@@ -62,7 +77,8 @@
 3. 点「拉取模型」读取 `/v1/models`，或在「选择模型」中手动添加模型 ID。全选、反选和清空作用于搜索结果。模型列表、拉取时间和勾选状态会保留。
 4. 默认勾选 `hello` 和糖果题，可新增、编辑、删除或恢复默认提示词。「单测」对一个模型发送勾选的提示词。「一键测试」会按模型数乘提示词数显示请求量，点击后开始发送。测试可能消耗额度，签到不会自动触发测试。停止后，已发出的请求仍可能计费。
 5. 支持非流式 Chat Completions（`/v1/chat/completions`）和 Responses（`/v1/responses`）。展开结果查看原始回复、请求和返回的模型名、耗时、HTTP 状态与可用的 Token 用量。返回名缺失时显示「未提供」，名称差异只做提示，不能证明后端模型身份。应用不自动评分。单次响应上限为 2 MB。
-6. 可单条重试或重试失败项。为避免把旧提示词发到新地址，仅能对当前地址和协议匹配的记录重试。每份配置在本机独立保留最近 100 条测试记录，可在「测试记录」中清空。提示词和回复按普通应用数据保存，请勿在其中填写密钥或敏感信息。
+6. 点「暂停发送」后，进行中的请求会继续接收结果。关闭弹层后，点首页「AI 连通测试」可返回并继续发送。点「停止」会结束本轮，不自动重发。暂停只在应用进程存活时有效。
+7. 可重试单条记录，或先搜索和筛选，再点「重试失败」。按钮显示将发送的请求数，仅包括当前筛选结果中地址和协议仍匹配的失败记录。每份配置独立保留最近 100 条测试记录，可在「测试记录」中清空。提示词和回复按普通应用数据保存，请勿在其中填写密钥或敏感信息。
 
 ## freegg 余额
 
@@ -123,7 +139,7 @@
 
 拾签独立实现了首页、站点窗口和任务队列。星驰、casa、OmniAI、OpenMinds 和 ChatflowsAI 先在应用内载入站点网页，使用站点自己的客户端查询并提交，仍依赖可用的登录状态和站点前端。首页不会读取站点的 Cookie 或令牌。站点改版导致提交前找不到兼容接口时，会尝试识别网页按钮。指定自定义按钮文字后使用网页模式。
 
-接口提交前先在本机记录待确认状态，收到明确回复后更新。提交后超时只核对状态，当天不会自动改走网页再次领取。登录、验证和限流会暂停对应站点。首页保存站点配置及最近 500 条状态变化。站点接口或网页发生变化时，需按实际结果核对适配情况。
+接口提交或网页点击前先在本机记录待确认状态，收到明确回复后更新。提交后超时只核对状态，当天不会自动改走网页再次领取。登录、验证和限流会暂停对应站点。首页保存站点配置及最近 500 条状态变化。站点接口或网页发生变化时，需按实际结果核对适配情况。
 
 - [主界面和应用桥接](app/src/main/java/cn/shijian/shiqian/MainActivity.java)
 - [网页窗口与点击流程](app/src/main/java/cn/shijian/shiqian/SitePanel.java)
@@ -143,10 +159,14 @@ Windows 下使用 JDK 17 或 21、Android SDK Platform 36 和 Build Tools 36.0.0
 
 ~~~powershell
 .\build.ps1
-node --test tests/checkin.spec.cjs tests/dashboard.spec.cjs tests/direct.spec.cjs tests/balance.spec.cjs
+python ios/Tools/preview.py
+node --test tests/checkin.spec.cjs tests/dashboard.spec.cjs tests/direct.spec.cjs tests/balance.spec.cjs ios/Tests/ios.spec.cjs
+node ios/Tests/run-webkit.cjs
 ~~~
 
-第一次构建会从 Google Maven 下载并校验 AndroidX WebKit 1.12.1 与编译用的注解库，缓存到 `.local/dependencies`。测试依赖 Node.js、Playwright 和 Chrome。升级时请保留本机 .local/signing 文件夹，后续版本需要用相同签名覆盖安装。仅将 dist 中的 APK 传到手机。
+第一次构建会从 Google Maven 下载并校验 AndroidX WebKit 1.12.1 与编译用的注解库，缓存到 `.local/dependencies`。以上测试依赖 Python 3、Node.js、Playwright、Chrome 和 Playwright WebKit。升级时请保留本机 `.local/signing` 文件夹。独立工作区可用 `-SigningRoot` 指向原签名目录。仅将 dist 中的 APK 传到手机。
+
+1.4.5 的共享页面和 iOS 交互用例在 Chrome、WebKit 上各通过 99 组，Android 16 模拟器通过 128 项离线检查。从本仓库 1.4.1 覆盖安装后，预设站点由七个增至八个，手动记录、历史、虚拟账号档案和关联的 AI 配置均保留。未使用真实账号签到或调用付费 AI 服务。
 
 安卓 1.4.4 通过 75 组浏览器离线测试，新增 AnyRouter 卡片、余额与次日首开回归。
 
@@ -166,6 +186,6 @@ node --test tests/checkin.spec.cjs tests/dashboard.spec.cjs tests/direct.spec.cj
 
 ~~~powershell
 .\tests\android\Build-Offline.ps1
-# 将独立测试构建输出目录下的 dist/Shiqian-1.4.4.apk 安装到临时模拟器后执行
+# 将独立测试构建输出目录下的 dist/Shiqian-1.4.5.apk 安装到临时模拟器后执行
 adb -e shell am instrument -w cn.shijian.shiqian.offline/cn.shijian.shiqian.OfflineChecks
 ~~~

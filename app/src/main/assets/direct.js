@@ -16,7 +16,7 @@
   if (frame && (panel === document || panel.location.pathname.replace(/\/$/, '') !==
       (kind === 'minds' ? '/claim' : '/checkin'))) return null;
 
-  const flowPeriod = () => new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
+  const period = () => new Date(Date.now() + (kind === 'flow' ? -4 : 8) * 3600000).toISOString().slice(0, 10);
 
   async function clientForPage() {
     if (frame) {
@@ -59,7 +59,7 @@
     if (s.success === false || s.ok === false || s.error) return 'failed';
     if (s.requires_verification === true || s.captcha_required === true) return 'verify';
     if (kind === 'flow') {
-      if (s.period_key !== flowPeriod()) return 'fallback';
+      if (s.period_key !== period()) return 'fallback';
       if (s.enabled === false) return 'disabled';
       if (s.can_checkin === true) return 'ready';
       if (s.can_checkin === false && s.checked_in_at) return 'done';
@@ -92,7 +92,7 @@
   let task = document[key];
   if (!task || task.panel !== panel || task.url !== location.href) {
     if (phase === 'issue') return 'api:unconfirmed';
-    document[key] = task = { panel, url: location.href, state: 'pending', start: Date.now(), period: flowPeriod() };
+    document[key] = task = { panel, url: location.href, state: 'pending', start: Date.now(), period: period() };
     clientForPage().then(async client => {
       if (task.state !== 'pending') return;
       task.client = client;
@@ -102,7 +102,7 @@
       if (task.state === 'pending') task.state = problem(error) || 'fallback';
     });
   }
-  if (kind === 'flow' && task.period !== flowPeriod()) return 'wait';
+  if (task.period !== period()) return 'wait';
   if (task.state === 'pending' && Date.now() - task.start > 4500) task.state = 'fallback';
   if (task.state === 'fallback') return null;
   if (task.state === 'pending' || task.state === 'sending') return 'wait';

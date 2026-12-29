@@ -24,9 +24,13 @@ dashboard = read(shared/'dashboard.js')
 mark = 'render();\nautoRun();'
 assert dashboard.count(mark) == 1
 dashboard = dashboard.replace(mark, '''
-data.sites.forEach((site,i)=>{
+const demoBalances = {'星驰公益':1146.8, casa:305, OmniAI:496.2, OpenMinds:200, freegg:18.54,
+                      AgentRouter:42.8, ChatflowsAI:316.57, AnyRouter:12.75};
+data.sites.forEach(site=>{
   site.joined = true;
-  site.balance = {total:[1146.8,305,496.2,200,18.54,42.8,316.57][i],unit:'$',at:Date.now()};
+  if (Number.isFinite(demoBalances[site.name])) {
+    site.balance = {total:demoBalances[site.name],unit:'$',at:Date.now()};
+  }
 });
 record(data.sites[1],'done','api');
 record(data.sites[4],'visited');

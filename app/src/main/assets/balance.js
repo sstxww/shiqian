@@ -46,7 +46,7 @@
   function displayed(value) {
     const match = value.trim().match(/^([$¥￥]?)\s*(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)\s*(USD|额度|credits?)?$/i);
     if (!match) return null;
-    return amount(match[2].replace(/,/g, ''), match[1] || (match[3] === 'USD' ? '$' : '额度'));
+    return amount(match[2].replace(/,/g, ''), match[1] || (/^USD$/i.test(match[3]) ? '$' : '额度'));
   }
   function freeggAmount(value) {
     // The dashboard uses Intl currency formatting or a compact token count.
@@ -61,6 +61,19 @@
     const status = row.lastElementChild.innerText.trim();
     return /^(正常|余额偏低|餘額偏低|余额已耗尽|餘額已耗盡|healthy|low balance|balance depleted)$/i.test(status);
   }
+  function readable(el) {
+    const loading = '[aria-busy="true"],.skeleton,.animate-pulse';
+    if (!visible(el) || el.closest(loading) || el.querySelector(loading)) return false;
+    const transparent = node => node.ownerDocument.defaultView.getComputedStyle(node).opacity === '0';
+    for (let parent = el; parent; parent = parent.parentElement) {
+      if (transparent(parent)) return false;
+    }
+    // innerText includes transparent numbers. Ignore decorative icons without digits.
+    for (const child of el.querySelectorAll('*')) {
+      if (/\d/.test(child.textContent) && (child.getAttribute('aria-hidden') === 'true' || transparent(child))) return false;
+    }
+    return true;
+  }
   // Require the amount immediately associated with a visible balance label. Do not
   // treat a cost, today's reward, or a number in the transaction table as credit.
   function cardBalance() {
@@ -68,13 +81,13 @@
       /^(当前余额|账户余额|余额|剩余额度|current balance|account balance|remaining quota|available balance|balance)$/i;
     const matches = [];
     for (const el of document.querySelectorAll('span,div,p,dt,h2,h3,h4,h5,small,strong')) {
-      if (el.childElementCount > 3 || !visible(el) || !labels.test(el.innerText.trim()) ||
-          el.closest('tr,[role="row"],[aria-busy="true"]')) continue;
+      if (el.childElementCount > 3 || !labels.test(el.innerText.trim()) || !readable(el) ||
+          el.closest('tr,[role="row"]')) continue;
       for (const box of [el, el.parentElement]) {
         if (!box || !(labels.test(box.innerText.trim()) || (kind === 'free' && freeggHeader(box, el)))) break;
         const next = box.nextElementSibling;
-        if (!visible(next) || next.matches('[aria-busy="true"],.skeleton,.animate-pulse')) continue;
-        const item = kind === 'free' ? freeggAmount(next.innerText) : displayed(next.innerText.split('\n')[0]);
+        if (!readable(next)) continue;
+        const item = kind === 'free' ? freeggAmount(next.innerText) : displayed(next.innerText);
         if (item) { matches.push(item); break; }
       }
     }
@@ -84,7 +97,7 @@
   function headerBalance() {
     const numbers = [];
     for (const el of document.querySelectorAll('header span,header button,header strong,[role="banner"] span')) {
-      if (!visible(el) || !/^\$\s*[\d,.-]+$/.test(el.innerText.trim())) continue;
+      if (!/^\$\s*[\d,.-]+$/.test(el.innerText.trim()) || !readable(el)) continue;
       const d = displayed(el.innerText);
       if (d) numbers.push(d);
     }
@@ -105,7 +118,7 @@
     if (fresh) return 'wait';
     if (kind === 'flow') {
       const value = panel.querySelector('#balance');
-      if (visible(value) && visible(panel.querySelector('#statusBadge'))) return amount(value.innerText) || 'wait';
+      if (readable(value) && visible(panel.querySelector('#statusBadge'))) return amount(value.innerText) || 'wait';
     }
     return headerBalance() || cardBalance() || 'wait';
   }

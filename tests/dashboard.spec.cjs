@@ -535,6 +535,7 @@ test('额度刷新独立于签到和自动登录，零余额、两类额度、�
   await page.click('[aria-label="刷新额度ChatflowsAI"]');
   await reply(page, 'network');
   assert.match(await page.locator('.balance-item').nth(6).textContent(), /连接失败.*上次/);
+  assert.match(await page.locator('#rows .item').nth(6).locator('.quota-caption').textContent(), /上次 23:59/);
   await page.click('[aria-label="刷新额度ChatflowsAI"]');
   await reply(page, 'login');
   assert.equal(await page.locator('.balance-value').nth(6).textContent(), '—');
@@ -772,6 +773,36 @@ test('查看网页、停止后丢弃迟到和重复回调，提交未确认时�
   assert.equal(await page.textContent('#count'), '5');
 });
 
+test('撤销手动记录不会抹去原先的待确认提交，重开仍然只读核对', async t => {
+  const page=await dashboard(t);
+  await page.click('#batch');
+  await page.evaluate(()=>siteSubmitted(pending[0],'web'));
+  await page.click('#cancel');
+  const more=page.getByLabel('管理星驰公益');
+  await more.click();
+  await press(page,'手动记录今日已签');
+  await press(page,'确认已签');
+  assert.equal(await page.textContent('#count'),'1');
+  await more.click();
+  await press(page,'撤销今天的手动记录');
+  await page.reload();
+  await page.locator('.identity').first().click();
+  assert.equal((await calls(page))[0].checkOnly,true);
+});
+test('待确认站点核对时窗口启动异常或读取失败，不会解除当天的防重复提交', async t => {
+  for (const failure of ['throw','failed']) {
+    const page=await dashboard(t);
+    await page.click('#batch');
+    await page.evaluate(()=>siteSubmitted(pending[0],'api'));
+    await page.click('#cancel');
+    if(failure==='throw')await page.evaluate(()=>{Shiqian.start=()=>{throw Error('offline')}});
+    await page.locator('.identity').first().click();
+    if(failure==='failed')await reply(page,'failed');
+    await page.reload();
+    await page.click('#batch');
+    assert.equal((await calls(page)).some(r=>r.name==='星驰公益'),false,failure);
+  }
+});
 test('首开每天一次，待确认站当日不再自动点击，次日重新检查', async t => {
   const page = await dashboard(t);
   await page.click('#batch');
@@ -1099,6 +1130,37 @@ async function linkWallet(page, index, total) {
   await press(page,'确认保存到此账号');
   return task.webProfile;
 }
+test('冷启动读取账号列表异常时保留原档案和已确认窗口，恢复后仍可使用', async t=>{
+  const page = await dashboard(t);
+  const saved = {id:'a'.repeat(32),name:'原档案',method:'邮箱 / 用户名',page:original,vault:true,
+    slot:'legacy',webId:'e'.repeat(32),webConfirmed:true,balance:{total:23.5,unit:'$',at:Date.now()}};
+  await page.evaluate(profile=>{
+    data.sites=[data.sites[5]];
+    persist();
+    localStorage.setItem('shiqian.studio.v1',JSON.stringify({profiles:[profile],configs:[]}));
+  },saved);
+  await page.addInitScript(()=>{
+    window.retired=[];
+    Object.assign(Shiqian,{agentAccounts:()=>{throw Error('bridge unavailable')},
+      isolatedAgentWeb:()=>true,retireAgentWeb:(_,id)=>retired.push(id)});
+  });
+  await page.reload();
+  assert.deepEqual((await studioData(page)).profiles,[saved]);
+  assert.deepEqual(await page.evaluate(()=>retired),[]);
+  await page.click('#batch');
+  assert.equal((await calls(page)).length,0);
+  await page.click('#close');
+  await page.click('.agent-profiles');
+  await page.evaluate(url=>{
+    Shiqian.agentAccounts=()=>JSON.stringify([{id:'legacy',page:url,state:'ready',mask:'test',enabled:true}]);
+  },original);
+  await press(page,'重新读取');
+  assert.match(await page.innerText('#body'),/原档案[\s\S]*23\.50/);
+  assert.equal((await studioData(page)).profiles[0].webId,saved.webId);
+  assert.deepEqual(await page.evaluate(()=>retired),[]);
+  await page.evaluate(()=>{Shiqian.agentAccounts=()=>'[]'; onForeground()});
+  assert.deepEqual(await page.evaluate(()=>retired),[saved.webId]);
+});
 test('AgentRouter A、B 查额各用一个窗口，网页重登也使用对应窗口，刷新全部不串号', async t=>{
   const page=await separateWallets(t);
   await page.click('.agent-profiles');
@@ -1174,6 +1236,100 @@ test('不支持多窗口时阻止错用默认网页，提示升级 WebView',asyn
   await press(page,'刷新全部额度');
   assert.equal((await calls(page)).length,0);
   assert.match(await page.innerText('#body'),/无法隔离账号/);
+});
+
+test('AI 暂停只拦新请求，返回再继续不重发，停止后不消费剩余队列', async t => {
+  const page=await dashboard(t,320);
+  await setupAi(page);
+  await press(page,'拉取模型');
+  await respond(page,0,{models:['a','b','c']});
+  await press(page,'全选');
+  await press(page,'完成选择');
+  await press(page,'一键测试 · 6 次请求');
+  await press(page,'暂停发送');
+  await respond(page,2,{answer:'第二条先到'});
+  await respond(page,1,{answer:'第一条后到'});
+  await page.click('#close');
+  await page.click('#aiCenter');
+  assert.equal((await aiCalls(page)).length,3);
+  assert.match(await page.innerText('#body'),/未发送 4/);
+  await press(page,'继续发送');
+  assert.deepEqual((await aiCalls(page)).slice(1).map(x=>x.model),['a','a','b','b']);
+  await press(page,'暂停发送');
+  await press(page,'停止');
+  await respond(page,3,{answer:'迟到结果'});
+  await page.getByText(/未发送 2/).waitFor({timeout:4000});
+  assert.equal(await page.locator('details').count(),2);
+  assert.equal((await aiCalls(page)).length,5);
+  assert.doesNotMatch(await page.textContent('#body'),/迟到结果/);
+  assert.equal(await page.evaluate(()=>Studio.busy()),false);
+});
+test('AI 结果可筛选和搜索，重试仅发送筛选后的失败项，换协议后禁用历史重试', async t => {
+  const page=await dashboard(t,320);
+  await setupAi(page);
+  await press(page,'拉取模型');
+  await respond(page,0,{models:['A-model','B-model']});
+  await press(page,'全选');
+  await press(page,'完成选择');
+  await press(page,'一键测试 · 4 次请求');
+  await respond(page,2,{answer:'ok',returned:'alias-small'});
+  await respond(page,3,{error:'模拟限流',http:429});
+  await respond(page,1,{error:'模拟失败',http:500});
+  await respond(page,4,{answer:'ok',returned:'B-model'});
+  await page.waitForSelector('details');
+  await press(page,'名称不一致 · 1');
+  assert.equal(await page.locator('details:visible').count(),1);
+  assert.match(await page.innerText('details:visible summary'),/alias-small/);
+  assert.equal(await page.getByText(/^重试失败/).isVisible(),false);
+  await press(page,'仅失败 · 2');
+  await page.getByLabel('搜索测试结果').fill('b-MODEL');
+  assert.equal(await page.locator('details:visible').count(),1);
+  assert.match(await page.innerText('details:visible summary'),/429/);
+  await page.getByLabel('搜索测试结果').fill('找不到');
+  assert.match(await page.innerText('#body'),/没有匹配/);
+  await page.getByLabel('搜索测试结果').fill('429');
+  assert.equal(await page.evaluate(()=>$('body').scrollWidth <= $('body').clientWidth),true);
+  await press(page,'重试失败 · 1 次');
+  const sent=await aiCalls(page);
+  assert.equal(sent.length,6);
+  assert.equal(sent[5].model,'B-model');
+  assert.equal(sent[5].prompt,sent[3].prompt);
+  await respond(page,5,{answer:'ok'});
+  await press(page,'‹ 返回');
+  await press(page,'编辑配置');
+  await page.getByLabel('接口协议').selectOption('responses');
+  await press(page,'保存配置');
+  await press(page,'测试记录');
+  await page.waitForSelector('details');
+  await press(page,'仅失败 · 2');
+  assert.equal(await page.locator('details:visible').count(),2);
+  assert.equal(await page.getByRole('button',{name:/^重试/}).count(),0);
+});
+
+test('JarvisAI 编辑时可选择按当天金额匹配，不改旧设置、不影响其他站点', async t => {
+  const page=await dashboard(t,320);
+  await page.click('#add');
+  await page.getByLabel('站点名称').fill('JarvisAI');
+  const url=page.getByLabel('签到页地址');
+  const label=page.getByLabel('签到按钮文字');
+  const autofill=page.getByRole('button',{name:'匹配当天奖励金额'});
+  await url.fill('https://example.test/custom/perks');
+  assert.equal(await autofill.isVisible(),false);
+  await url.fill('jarvisai.to/custom/perks');
+  await label.fill('签到领取 $320');
+  await press(page,'保存');
+  await page.reload();
+  await page.getByLabel('管理JarvisAI').click();
+  await press(page,'编辑站点');
+  assert.equal(await label.inputValue(),'签到领取 $320');
+  await autofill.click();
+  assert.equal(await label.inputValue(),'签到领取');
+  assert.equal(await page.evaluate(()=>$('body').scrollWidth <= $('body').clientWidth),true);
+  await press(page,'保存');
+  await page.reload();
+  await page.locator('.item').last().locator('.identity').click();
+  const [task]=await calls(page);
+  assert.deepEqual([task.url,task.label,task.mode],['https://jarvisai.to/custom/perks','签到领取','single']);
 });
 
 test('AnyRouter 升级补齐、手填去重、移除以及次日首开只跑一次', async t => {

@@ -5,7 +5,7 @@
   let aiSession=0;
   let saved = '', account = {}, verified = false;
   const amounts = { '星驰公益':1156.8, casa:320, OmniAI:496.2, OpenMinds:200, freegg:18.54,
-                    AgentRouter:42.8, ChatflowsAI:366.57 };
+                    AgentRouter:42.8, ChatflowsAI:366.57, AnyRouter:15.25 };
   const emit = (op,id,more={}) => window.iosEvent({op,id,...more});
   const later = (cb,time=60) => setTimeout(cb,time);
   const overlay = document.createElement('div');
@@ -82,6 +82,7 @@
       let value;
       if(m.balance)value={total:amounts[t.name]??0,unit:'$',...(t.name==='OpenMinds'?{permanent:20}:{})};
       else if(t.name==='freegg')value='visited';
+      else if(t.name==='AnyRouter')value=m.phase==='run'?'web:reserve':m.phase==='click'?'clicked':'done';
       else if(t.name==='OmniAI'&&!verified)value='verify';
       else if(m.phase==='run')value='api:reserve';
       else value='api:done';

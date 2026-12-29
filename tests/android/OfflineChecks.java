@@ -9,6 +9,8 @@ import android.os.Bundle;
 import android.util.SparseArray;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
@@ -29,6 +31,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Only included in the separately signed offline test application. */
@@ -63,6 +66,9 @@ public final class OfflineChecks extends Instrumentation {
             testApi();
             testFlow(true);
             testFlow(false);
+            testAnyRouter("balance", false);
+            testAnyRouter("batch", true);
+            testAnyRouter("batch", false);
             out.putString("summary", "PASS " + count + " offline Android assertions");
             finish(-1, out);
         } catch (Throwable e) {
@@ -461,6 +467,61 @@ public final class OfflineChecks extends Instrumentation {
         check("true".equals(js("data.sites[1].balance.total===71.25")), "balance after check-in");
         check(SitePanel.numericBalance("{\"total\":\"100\",\"unit\":\"$\"}") == null, "reject nonnumeric");
         check(SitePanel.numericBalance("{\"total\":9,\"unit\":\"$\",\"ignored\":\"test\"}").length() == 2, "only amount and unit");
+    }
+
+    @SuppressWarnings("unchecked") private void testAnyRouter(String mode, boolean rejectSave) throws Exception {
+        final String url = "https://anyrouter.top/profile";
+        final boolean only = "balance".equals(mode);
+        final String function = (String) field("checkFunction");
+        final SparseArray<SitePanel> panels = (SparseArray<SitePanel>) field("sites");
+        final AtomicInteger clicks = new AtomicInteger();
+        check(MainActivity.supportsBalance(url), "AnyRouter quota route");
+        js("closeSheet();window.sampleSite=data.sites.find(s=>s.url===anyPreset.url);"
+                + "sampleSite.signed=sampleSite.submittedDay=sampleSite.last='';delete sampleSite.balance;"
+                + "job={mode:'" + mode + "',queue:[],total:1,waiting:new Map(),people:new Map(),"
+                + "periods:new Map([[39,periodKey(sampleSite)]]),active:new Map([[39,sampleSite]]),limit:3};render()");
+        if (rejectSave) js("window.originalSet=Storage.prototype.setItem;"
+                + "Storage.prototype.setItem=()=>{throw new Error('offline storage full')}");
+        try {
+            runOnMainSync(() -> {
+                SitePanel panel = new SitePanel(activity,39,function,url,"","AnyRouter",mode);
+                WebView web = (WebView) panel.getChildAt(2);
+                WebViewClient events = web.getWebViewClient();
+                web.setWebChromeClient(new WebChromeClient() {
+                    @Override public boolean onConsoleMessage(ConsoleMessage message) {
+                        if ("fixture-click".equals(message.message())) clicks.incrementAndGet();
+                        return true;
+                    }
+                });
+                web.setWebViewClient(new WebViewClient() {
+                    @Override public void onPageFinished(WebView v, String u) { events.onPageFinished(v,u); }
+                    @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                        String html = "<!doctype html><body><div data-slot='card'><div>"
+                                + "<button><h3>每日签到</h3></button>"
+                                + "<button onclick=\"console.log('fixture-click');this.textContent='已签到';"
+                                + "document.getElementById('value').textContent='$77'\">立即签到</button>"
+                                + "</div><div>昨日已签到</div></div><div>当前余额</div><div id='value'>$75</div>";
+                        return new WebResourceResponse("text/html","UTF-8",
+                                new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8)));
+                    }
+                });
+                panels.put(39,panel);
+                root.addView(panel,0);
+                panel.begin(true,only);
+            });
+            await("job===null", "AnyRouter WebView result");
+            check(clicks.get() == (only || rejectSave ? 0 : 1), "AnyRouter click count");
+            if (rejectSave) {
+                check("true".equals(js("!complete(sampleSite) && awaitingReceipt(sampleSite)")), "blocked on storage error");
+            } else {
+                check("true".equals(js("sampleSite.balance?.total===" + (only ? "75" : "77"))), "AnyRouter current balance");
+                check("true".equals(js(only ? "!complete(sampleSite)" :
+                        "complete(sampleSite) && sampleSite.outcomeVia==='web' && !awaitingReceipt(sampleSite)")),
+                        "AnyRouter receipt and independent balance query");
+            }
+        } finally {
+            if (rejectSave) js("Storage.prototype.setItem=originalSet;delete window.originalSet");
+        }
     }
 
     @SuppressWarnings("unchecked") private void testFlow(boolean only) throws Exception {

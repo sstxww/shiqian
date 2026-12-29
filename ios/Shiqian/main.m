@@ -17,7 +17,7 @@ static BOOL SameSite(NSURL *u, NSURL *target) {
 }
 static BOOL HasBalance(NSString *url) {
     return SQAgent(url) || [@[@"https://xingchiapi.com/dashboard",@"https://apikey.casa/redeem",
-        @"https://freegg.app/dashboard/",@"https://openminds.one/custom/claim",
+        @"https://freegg.app/dashboard/",@"https://openminds.one/custom/claim",@"https://anyrouter.top/profile",
         @"https://sub.omniai.cc/custom/daily-checkin",@"https://ai.chatflowsai.com/custom/daily-checkin"] containsObject:url];
 }
 static id Snapshot(id v) {
@@ -135,9 +135,9 @@ static UIButton *Button(NSString *title, id owner, SEL selector) {
     if (!SameSite(_web.URL,_target)) { reply(@"login"); return; }
     NSString *phase = d[@"phase"];
     if ((_quota && !quota) || (quota && !_supportsBalance) || _agent ||
-        ![@[@"issue",@"run",@"check",@"watch"] containsObject:phase]) { reply(@"wait"); return; }
-    // Only an initial run may click a fallback button. "issue" is API-only.
-    BOOL allow = [phase isEqualToString:@"run"];
+        ![@[@"issue",@"run",@"click",@"check",@"watch"] containsObject:phase]) { reply(@"wait"); return; }
+    // "run" prepares the action. A saved reservation permits one "click" or API "issue".
+    BOOL allow = [phase isEqualToString:@"run"] || [phase isEqualToString:@"click"];
     NSArray *args = quota ? @[_target.absoluteString, d[@"fresh"]] : @[_target.absoluteString,_label,@(allow),phase];
     NSString *script = [NSString stringWithFormat:@"%@(...%@)",quota ? balance : check,JSON(args)];
     [_web evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
@@ -246,11 +246,11 @@ static UIButton *Button(NSString *title, id owner, SEL selector) {
             // Only the offline Simulator build produces the CI readiness marker.
             [self.home evaluateJavaScript:
                 @"(()=>{const q=s=>document.querySelector(s);"
-                 "if(document.querySelectorAll('#rows .item').length!==7||!window.Studio||q('#updates').hidden)return false;"
+                 "if(document.querySelectorAll('#rows .item').length!==8||!window.Studio||q('#updates').hidden)return false;"
                  "q('.agent-profiles').click();if(q('#sheetTitle').textContent!=='多账号管理')return false;"
                  "window.closeSheet();q('#aiCenter').click();if(q('#sheetTitle').textContent!=='AI 连通测试')return false;"
                  "window.closeSheet();q('#balances').click();const n=document.querySelectorAll('.balance-item').length;"
-                 "window.closeSheet();return n===7;})()"
+                 "window.closeSheet();return n===8;})()"
               completionHandler:^(id ok,NSError *problem) {
                 if (!problem && [ok boolValue]) {
                     NSString *marker=[NSHomeDirectory() stringByAppendingPathComponent:@"Documents/ready.txt"];

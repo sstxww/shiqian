@@ -265,11 +265,12 @@ final class SitePanel extends LinearLayout {
     void reserved(boolean saved) {
         if (!reserving || disposed) return;
         reserving = false;
-        if (!saved || !active || loading || !attempting) {
+        if (!saved || !active || loading || !attempting || SystemClock.elapsedRealtime() >= deadline) {
             showResult("unconfirmed");
             return;
         }
         issue = true;
+        hint.setText(api ? "正在通过接口签到…" : "正在核对签到按钮…");
         inspectPage();
     }
 
@@ -292,25 +293,28 @@ final class SitePanel extends LinearLayout {
         }
         // Recheck the live origin, route and any interactive challenge at every step.
         boolean allow = (attempting || resumeAfterLogin) && !clicked;
-        String phase = issue ? "issue" : allow ? "run" :
+        String phase = issue ? (webClick ? "click" : "issue") : allow ? "run" :
                 (clicked && !webClick && (attempting || batch)) ? "check" : "watch";
         issue = false;
         evaluating = true;
-        web.evaluateJavascript(inspect + allow + "," + JSONObject.quote(phase) + ")", answer -> {
+        web.evaluateJavascript(inspect + (allow || "click".equals(phase)) + "," + JSONObject.quote(phase) + ")", answer -> {
             evaluating = false;
             if (disposed) return;
-            if ("\"clicked\"".equals(answer) || ("\"api:reserve\"".equals(answer) && allow)) {
-                reserving = "\"api:reserve\"".equals(answer);
-                api = reserving;
+            if (allow && active && !loading && (attempting || resumeAfterLogin) &&
+                    ("\"web:reserve\"".equals(answer) || "\"api:reserve\"".equals(answer))) {
+                reserving = true;
+                api = "\"api:reserve\"".equals(answer);
                 webClick = !api;
                 clicked = true;
                 attempting = true;
                 resumeAfterLogin = false;
                 status = "unconfirmed";
                 deadline = SystemClock.elapsedRealtime() + 10000;
-                hint.setText(api ? "正在通过接口签到…" : "已点击签到，等待站点确认…");
+                hint.setText("正在保存待确认记录…");
                 updateButton();
                 activity.submitted(this, api);
+            } else if ("\"clicked\"".equals(answer)) {
+                hint.setText("已点击签到，等待站点确认…");
             } else if (!loading && answer != null && answer.startsWith("\"") && answer.endsWith("\"")) {
                 String result = answer.substring(1, answer.length() - 1);
                 if (result.startsWith("api:")) {
@@ -447,7 +451,7 @@ final class SitePanel extends LinearLayout {
 
     void pauseSite() {
         active = false;
-        issue = false;
+        reserving = issue = false;
         schedule();
         web.onPause();
     }
@@ -474,7 +478,7 @@ final class SitePanel extends LinearLayout {
 
         @Override public void onPageStarted(WebView view, String url, Bitmap icon) {
             if (disposed) return;
-            issue = false;
+            reserving = issue = false;
             loading = true;
             address.setText(Uri.parse(url).getHost());
             schedule();
