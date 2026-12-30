@@ -463,10 +463,27 @@ public final class OfflineChecks extends Instrumentation {
         js("data.sites=[0,1,2,3].map(i=>newSite(presets[i]));"
                 + "saveBalance(data.sites[0],{total:0,unit:'$'});saveBalance(data.sites[1],null,'network');"
                 + "saveBalance(data.sites[2],null,'limited');data.hideBalances=true;balanceSheet()");
-        check("true".equals(js("document.querySelector('.balance-summary').textContent==='已读 1 · 可重试 1 · 待处理 1 · 未查 1'")),
+        check("true".equals(js("Array.from(document.querySelectorAll('.balance-filter'),e=>e.textContent).join('|')"
+                + "==='全部 4|已读 1|可重试 1|待处理 1|未查 1'")),
                 "separate retriable and blocked balances");
         check("true".equals(js("document.querySelector('.balance-dock .mini').textContent==='只重试失败 · 1'"
                 + " && !$('body').textContent.includes('$0.00')")), "retry button respects amount hiding");
+        check("true".equals(js("Array.from(document.querySelectorAll('.balance-open'),e=>e.getAttribute('aria-label'))"
+                + ".every(s=>!s.includes('$0.00')) && document.querySelector('.balance-open').getAttribute('aria-label').includes('金额已隐藏')")),
+                "amount hiding includes accessible names");
+        check("true".equals(js("document.querySelectorAll('.balance-filter')[2].click();"
+                + "document.querySelectorAll('.balance-item:not([hidden])').length===1"
+                + " && document.querySelector('.balance-item:not([hidden]) .balance-open').getAttribute('aria-label').includes('连接失败')"
+                + " && job===null")), "filter selects the failed station without starting a request");
+        check("true".equals(js("document.querySelector('.balance-info button').click();"
+                + "document.querySelector('.balance-open').getAttribute('aria-label').includes('$0.00')"
+                + " && document.querySelector('.balance-filter[aria-pressed=true]').textContent==='可重试 1'")),
+                "revealing amounts preserves filter and zero balance");
+        check("true".equals(js("closeSheet();render();const beforeAuto=data.auto;const originalWrite=Storage.prototype.setItem;"
+                + "try{Storage.prototype.setItem=()=>{throw Error('full')};$('auto').click()}"
+                + "finally{Storage.prototype.setItem=originalWrite};"
+                + "data.auto===beforeAuto && $('auto').checked===beforeAuto && $('toast').textContent.includes('未保存')")),
+                "a failed write does not enable automatic check-in");
     }
     private String js(String code) throws Exception {
         CountDownLatch latch = new CountDownLatch(1);

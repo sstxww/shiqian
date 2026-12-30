@@ -273,10 +273,16 @@ window.Studio = (() => {
     if (p && !p.vault) rows.push(button('删除账号记录', 'option danger', () => confirmAction('删除账号记录？',
       profileWindows ? '将清除该账号的独立网页窗口与额度。关联的 AI 配置转为独立配置，签到历史保留。' :
         '关联的 AI 配置转为独立配置。官网登录状态和签到历史保留。', () => {
+        const profiles = state.profiles.filter(a => a !== p);
+        // Preserve config references used by the running or most recent test.
+        const linked = state.configs.filter(c => c.account === p.id);
+        for (const c of linked) c.account = '';
+        if (!saveChange(state, { profiles })) {
+          for (const c of linked) c.account = p.id;
+          return;
+        }
         resetWindow(p);
-        state.profiles = state.profiles.filter(a => a !== p);
-        state.configs.forEach(c => { if (c.account === p.id) c.account = ''; });
-        if (save()) goBack();
+        goBack();
       }, goBack)));
     if (p && p.vault) rows.push(help(multiAgent ? '要移除这个账号，请先在重登设置中删除登录资料，再删除账号档案。' : '要移除自动重登账号，请先在重登设置中关闭并删除登录资料。'));
     sheet(p ? '编辑账号' : '添加账号', ...rows);
@@ -301,18 +307,15 @@ window.Studio = (() => {
     }
     save();
   }
-  function undoLogins(site) {
-    for (const item of data.history) {
-      if (item.url !== site.url || item.day !== dayKey() || item.result !== 'relogin') continue;
-      const p = profileFor(item.profileId);
-      if (p && p.status === 'relogin' && p.day === dayKey()) {
-        delete p.day;
-        delete p.status;
-        delete p.selected;
-        delete p.lastLogin;
-      }
-    }
-    save();
+  function undoLogins(site, history) {
+    const ids = new Set(history.filter(item => item.url === site.url && item.day === dayKey() && item.result === 'relogin')
+      .map(item => item.profileId));
+    const profiles = state.profiles.map(p => {
+      if (!ids.has(p.id) || p.status !== 'relogin' || p.day !== dayKey()) return p;
+      const { day, status, selected, lastLogin, ...rest } = p;
+      return rest;
+    });
+    return saveChange(state, { profiles });
   }
   function finish(p, reading, fromBalances = false) {
     const site = data.sites.find(s => agentPage(s) === p.page);
@@ -446,10 +449,11 @@ window.Studio = (() => {
       })];
     if (c) rows.push(button('删除配置', 'option danger', () => confirmAction('删除此配置？', '将同时清除密钥、模型、提示词和测试记录。', async () => {
       if (!Shiqian.forgetAiKey(c.id)) return toast('删除密钥失败');
-      try { await history(c.id, null); } catch (_) { return toast('删除记录失败，请重试'); }
-      state.configs = state.configs.filter(item => c !== item);
+      try { await history(c.id, null); } catch (_) { return toast('密钥已清除，删除记录失败，请重试'); }
       if (lastRun && lastRun.c === c) lastRun = null;
-      if (save()) listConfigs();
+      if (!saveChange(state, { configs:state.configs.filter(item => c !== item) }))
+        return toast('密钥和测试记录已清除，配置仍保留，请重试');
+      listConfigs();
     }, goBack)));
     sheet(c ? '编辑配置' : '新建测试配置', ...rows);
   }

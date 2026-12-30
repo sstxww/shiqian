@@ -162,8 +162,20 @@ input:focus { outline: 2px solid #40826f; outline-offset: -2px; }
 .balance-item .copy .split-credit { color: var(--green); }
 .balance-refresh { height: 46px; width: 36px; flex: none; color: var(--green); display: grid; place-items: center; }
 .balance-refresh canvas[data-icon] { width: 18px; height: 18px; }
-.balance-summary { font-variant-numeric: tabular-nums; }
+.balance-summary { display: flex; gap: 4px; color: #576d65; font-variant-numeric: tabular-nums; }
+.balance-filter {
+  flex: 1; min-width: 0; min-height: 52px; padding: 5px 0; line-height: 1.25;
+  display: flex; flex-direction: column-reverse; align-items: center; justify-content: center; gap: 2px;
+  border-radius: 11px; color: var(--green); background: #eff5f1; overflow-wrap: anywhere;
+}
+.balance-filter b { font-size: 16px; }
+.balance-filter[aria-pressed="true"] { color: white; background: var(--green); font-weight: 600; }
+.balance-filter:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
 #body:has(> .balance-dock) { padding-bottom: 0; }
+/* Keep the filters and the bottom actions in place as the list shrinks. */
+#body:has(> .balance-summary[role="group"]) { height: min(710px, 90vh - 64px); display: flex; flex-direction: column; }
+#body:has(> .balance-summary[role="group"]) > * { flex-shrink: 0; }
+#body .balance-dock { margin-top: auto; }
 .balance-dock { position: sticky; bottom: 0; background: white; padding: 8px 0 16px; display: flex; flex-wrap: wrap; gap: 8px; box-shadow: 0 24px white; }
 .balance-dock .mini { flex: 1 1 auto; min-height: 46px; }
 #body .balance-dock .primary { margin: 0; flex: 1.5 1 auto; width: auto; min-height: 49px; height: auto; padding: 0 10px; }

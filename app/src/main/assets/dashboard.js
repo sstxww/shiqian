@@ -125,11 +125,11 @@ function expiredRequest(id, site) {
   const started = job.periods.get(id);
   return !started || started.key !== periodKey(site) || (started.until > 0 && Date.now() >= started.until);
 }
-function preserveReceipt(site) {
+function preserveReceipt(site, draft) {
   if (site.submittedDay !== periodKey(site)) return;
   const reset = flowEntry(site) ? '12:00' : '00:00';
-  if (!data.pendingUntil) data.pendingUntil = {};
-  data.pendingUntil[origin(site.url)] = Date.parse(site.submittedDay + 'T' + reset + ':00+08:00') + 86400000;
+  const until = Date.parse(site.submittedDay + 'T' + reset + ':00+08:00') + 86400000;
+  draft.pendingUntil = { ...draft.pendingUntil, [origin(site.url)]:until };
 }
 let data = JSON.parse(localStorage.getItem(storeKey) || 'null') ||
   { sites: presets.map(newSite), history: [], auto: false, lastAuto: '' };
@@ -240,15 +240,16 @@ function toast(message) {
   $('toast').hidden = false;
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3000);
 }
-function persist() {
-  if (data.pendingUntil) {
-    for (const key of Object.keys(data.pendingUntil)) {
-      if (data.pendingUntil[key] <= Date.now()) delete data.pendingUntil[key];
+function persist(next = data) {
+  if (next.pendingUntil) {
+    for (const key of Object.keys(next.pendingUntil)) {
+      if (next.pendingUntil[key] <= Date.now()) delete next.pendingUntil[key];
     }
-    if (!Object.keys(data.pendingUntil).length) delete data.pendingUntil;
+    if (!Object.keys(next.pendingUntil).length) delete next.pendingUntil;
   }
   try {
-    localStorage.setItem(storeKey, JSON.stringify(data));
+    localStorage.setItem(storeKey, JSON.stringify(next));
+    data = next;
     return true;
   } catch (_) {
     toast('本机存储空间不足，本次修改未保存');
@@ -256,6 +257,13 @@ function persist() {
   }
 }
 function record(site, result, via = '', profile = null) {
+  // Manual changes may be cancelled. Live receipts must stay in memory even on a write failure.
+  let next = data;
+  if (result === 'manual') {
+    const draft = { ...site };
+    next = { ...data, sites:data.sites.map(s => s === site ? draft : s), history:data.history.slice() };
+    site = draft;
+  }
   const now = chinaTime();
   const day = dayKey(now);
   const period = periodKey(site, now);
@@ -281,13 +289,13 @@ function record(site, result, via = '', profile = null) {
     site.outcomeVia = via;
   }
   const time = pad(now.getUTCHours()) + ':' + pad(now.getUTCMinutes());
-  const previous = data.history.find(e => e.day === day && e.url === site.url && (e.period || e.day) === period);
+  const previous = next.history.find(e => e.day === day && e.url === site.url && (e.period || e.day) === period);
   if (profile || !previous || previous.result !== result || (previous.via || '') !== via) {
-    data.history.unshift({ day, time, name: profile ? site.name + ' · ' + profileName(profile) : site.name,
+    next.history.unshift({ day, time, name: profile ? site.name + ' · ' + profileName(profile) : site.name,
       profileId: profile ? profile.id : undefined, url: site.url, result, via, period });
-    data.history.length = Math.min(500, data.history.length);
+    next.history.length = Math.min(500, next.history.length);
   }
-  persist();
+  return persist(next);
 }
 function identity(site, secondary) {
   const host = new URL(site.url).hostname;
@@ -510,25 +518,50 @@ function saveBalance(site, value, status) {
     if (status === 'login') delete site.balance;
   }
 }
-function balanceSheet() {
+function balanceEntry(action, site, detail, snapshot, inspect) {
+  const entry = button('', 'balance-open', inspect);
+  const [avatar, copy] = identity(site, detail);
+  const title = node('span', 'balance-line');
+  const value = data.hideBalances ? '••••' : snapshot ? money(snapshot) : '—';
+  title.append(copy.firstChild, node('strong', 'balance-value', value));
+  copy.prepend(title);
+  const label = [action, detail];
+  if (snapshot) label.push(data.hideBalances ? '金额已隐藏' : value);
+  if (!data.hideBalances && snapshot && snapshot.permanent !== undefined) {
+    const split = '每日 ' + money(snapshot, snapshot.total - snapshot.permanent) + ' · 永久 ' + money(snapshot, snapshot.permanent);
+    copy.append(node('small', 'split-credit', split));
+    label.push(split);
+  }
+  entry.append(avatar, copy);
+  entry.setAttribute('aria-label', label.filter(Boolean).join('，'));
+  return entry;
+}
+function balanceSheet(selected = '全部') {
   const sites = data.sites.filter(balanceSupported);
   const rows = [];
   const top = node('div', 'balance-info');
   top.append(node('span', '', '上次读取时间为北京时间'), button(data.hideBalances ? '显示金额' : '隐藏金额', 'icon-label', () => {
-    data.hideBalances = !data.hideBalances;
-    persist();
+    const hideBalances = !data.hideBalances;
+    if (!persist({ ...data, hideBalances })) {
+      if (!hideBalances) return;
+      data.hideBalances = true;
+      toast('金额已隐藏，偏好未保存，重开后请重新检查');
+    }
     render();
-    balanceSheet();
+    balanceSheet(selected);
   }));
-  const summary = node('p', 'help balance-summary');
+  const summary = node('div', 'help balance-summary');
   const retry = new Set();
-  let read = 0, attention = 0, unseen = 0;
-  function countBalance(row, available = true) {
-    if (!available) attention++;
-    else if ([balanceError('network'), balanceError('unknown')].includes(row.balanceIssue)) retry.add(row);
-    else if (row.balanceIssue) attention++;
-    else if (row.balance) read++;
-    else unseen++;
+  const entries = [];
+  function addReading(item, row, group = null) {
+    let status;
+    if (group && !(webSupported && item.webConfirmed && item.webId)) status = '待处理';
+    else if ([balanceError('network'), balanceError('unknown')].includes(item.balanceIssue)) {
+      status = '可重试';
+      retry.add(item);
+    } else status = item.balanceIssue ? '待处理' : item.balance ? '已读' : '未查';
+    entries.push({ status, row, group });
+    rows.push(row);
   }
   rows.push(top, summary);
   for (const site of sites) {
@@ -542,44 +575,26 @@ function balanceSheet() {
         const name = profileName(p);
         const snapshot = p.webConfirmed && p.balance;
         const row = node('div','balance-item profile-wallet');
-        countBalance(p, Boolean(webSupported && p.webConfirmed && p.webId));
         const inspect = () => run([site],p.webConfirmed?'balance':'balanceView',p,{fromBalances:true});
-        const entry = button('','balance-open',inspect);
         const hint = !webSupported ? isolationHint : p.balanceIssue || (!p.webConfirmed ? '点此登录并核对账号' : '');
         const detail = [hint, snapshot ? (hint?'上次 ':'') + snapshotTime(snapshot) : ''].filter(Boolean).join(' · ');
-        const [avatar,copy] = identity({url:site.url,name},detail);
-        const title = node('span','balance-line');
-        title.append(copy.firstChild,node('strong','balance-value',data.hideBalances?'••••':snapshot?money(snapshot):'—'));
-        copy.prepend(title);
-        entry.append(avatar,copy);
-        entry.setAttribute('aria-label','打开账号额度 '+name);
+        const entry = balanceEntry('打开账号额度 ' + name, {url:site.url,name}, detail, snapshot, inspect);
         const refresh = button('','balance-refresh',inspect);
         refresh.append(icon(p.webConfirmed?'refresh':'enter'));
         refresh.setAttribute('aria-label',(p.webConfirmed?'刷新账号额度 ':'登录核对 ')+name);
         row.append(entry,refresh);
-        rows.push(row);
+        addReading(p, row, group);
       }
       continue;
     }
-    countBalance(site);
     const snapshot = site.balance;
     const issue = site.balanceIssue;
     const interactive = ['需网页登录', '需本人验证'].includes(issue);
     const row = node('div', 'balance-item');
-    const entry = button('', 'balance-open', () => run([site], 'balanceView'));
     const last = snapshot ? (issue ? '上次 ' : '') + snapshotTime(snapshot) : '';
     const detail = [agentEntry(site) ? new URL(site.url).hostname : '', issue, last].filter(Boolean).join(' · ');
-    const [avatar, copy] = identity(site, detail || '尚未刷新');
-    const amount = node('strong', 'balance-value', data.hideBalances ? '••••' : snapshot ? money(snapshot) : '—');
-    const title = node('span', 'balance-line');
-    title.append(copy.firstChild, amount);
-    copy.prepend(title);
-    if (!data.hideBalances && snapshot && snapshot.permanent !== undefined) {
-      copy.append(node('small', 'split-credit', '每日 ' + money(snapshot, snapshot.total - snapshot.permanent) +
-        ' · 永久 ' + money(snapshot, snapshot.permanent)));
-    }
-    entry.append(avatar, copy);
-    entry.setAttribute('aria-label', '打开' + site.name + '额度页');
+    const entry = balanceEntry('打开' + site.name + '额度页', site, detail || '尚未刷新', snapshot,
+      () => run([site], 'balanceView'));
     const refresh = button('', 'balance-refresh', () => run([site], interactive ? 'balanceView' : 'balance'));
     refresh.append(icon(interactive ? 'enter' : 'refresh'));
     refresh.setAttribute('aria-label', (interactive ? '登录或验证' : '刷新额度') + site.name);
@@ -589,20 +604,52 @@ function balanceSheet() {
       settings.setAttribute('aria-label', '自动重登设置 ' + new URL(site.url).hostname);
       row.append(settings);
     }
-    rows.push(row);
+    addReading(site, row);
   }
   if (!sites.some(agentEntry)) rows.push(button('添加 AgentRouter', 'option account', () => chooseAgent()));
-  rows.push(node('p','help',sites.some(s=>webAccounts(s).length) ?
+  const hint = sites.some(s => webAccounts(s).length) ?
     'AgentRouter 每个账号使用独立窗口。首次点账号登录并核对，之后可一起刷新。' : sites.some(needsRelogin) ?
-    'AgentRouter 查的是网页账号。首次请点站名登录，再点「刷新额度」。' : '点站名打开网页，点右侧图标单独刷新。'));
-  if (sites.length) {
-    summary.textContent = [['已读',read], ['可重试',retry.size], ['待处理',attention], ['未查',unseen]]
-      .filter(([,n]) => n).map(([label,n]) => label + ' ' + n).join(' · ');
+    'AgentRouter 查的是网页账号。首次请点站名登录，再点「刷新额度」。' : '点站名打开网页，点右侧图标单独刷新。';
+  const help = node('p', 'help', hint);
+  rows.push(help);
+  summary.hidden = !entries.length;
+  if (entries.length) {
     const actions = node('div', 'balance-dock');
-    if (retry.size) actions.append(button('只重试失败 · ' + retry.size, 'mini',
-      () => run(sites, 'balance', null, { balanceSelection: retry })));
+    const retryButton = button('只重试失败 · ' + retry.size, 'mini',
+      () => run(sites, 'balance', null, { balanceSelection: retry }));
+    if (retry.size) actions.append(retryButton);
     actions.append(button('刷新全部额度', 'primary', () => run(sites, 'balance')));
     rows.push(actions);
+
+    const counts = { '已读':0, '可重试':0, '待处理':0, '未查':0 };
+    for (const item of entries) counts[item.status]++;
+    const options = Object.entries(counts).filter(([,n]) => n);
+    if (options.length === 1) summary.textContent = options[0].join(' ');
+    else {
+      summary.setAttribute('role', 'group');
+      summary.setAttribute('aria-label', '按额度状态筛选');
+      const filters = new Map();
+      function select(status) {
+        selected = filters.has(status) ? status : '全部';
+        for (const [name, control] of filters) control.setAttribute('aria-pressed', String(name === selected));
+        for (const {row, group, status} of entries) {
+          row.hidden = selected !== '全部' && selected !== status;
+          if (group) group.hidden = true;
+        }
+        for (const {row, group} of entries) if (group && !row.hidden) group.hidden = false;
+        retryButton.hidden = selected !== '全部' && selected !== '可重试';
+        help.textContent = selected === '全部' ? hint : selected === '可重试' ?
+          '「只重试失败」会重新读取列表中的额度，不会签到。' :
+          '点站名或账号查看详情。「刷新全部额度」也会刷新筛选之外的可用项目。';
+      }
+      for (const [label, n] of [['全部',entries.length], ...options]) {
+        const control = button(label + ' ', 'balance-filter', () => select(label));
+        control.append(node('b', '', String(n)));
+        filters.set(label, control);
+        summary.append(control);
+      }
+      select(selected);
+    }
   }
   sheet('剩余额度', ...rows);
 }
@@ -649,6 +696,32 @@ function forgetAgent(site) {
   if (multiAgent) Studio.syncVault();
   return true;
 }
+// Commit the edited list before clearing any per-origin account state. On a
+// failed write the original site, its pending receipt and the form stay usable.
+function saveSite(site, replacement) {
+  const previous = data;
+  const draft = { ...data, sites:data.sites.slice() };
+  if (!site) draft.sites.push(replacement);
+  else {
+    const index = draft.sites.indexOf(site);
+    if (index < 0) return false;
+    if (!replacement || site.url !== replacement.url) preserveReceipt(site, draft);
+    if (replacement) draft.sites[index] = replacement;
+    else draft.sites.splice(index, 1);
+  }
+  if (!persist(draft)) return false;
+  if (site && agentEntry(site) && agentPage(site) !== agentPage(replacement) && !forgetAgent(site)) {
+    if (!persist(previous)) {
+      closeSheet();
+      render();
+      toast('站点已更改，原地址的重登信息仍保留，请核对账号设置');
+    }
+    return false;
+  }
+  closeSheet();
+  render();
+  return true;
+}
 function manage(site) {
   const options = [
     node('p', '', site.url),
@@ -672,7 +745,7 @@ function manage(site) {
     options.push(button('手动记录今日已签', 'option', () => {
       sheet('今天已在' + site.name + '签到？', node('p', '', '确认后将标注为手动记录，今天的一键签到会跳过此站。'),
         button('确认已签', 'primary', () => {
-          record(site, 'manual');
+          if (!record(site, 'manual')) return;
           closeSheet();
           render();
         }));
@@ -680,12 +753,15 @@ function manage(site) {
   }
   if (complete(site) && ['manual', 'relogin'].includes(site.outcome)) {
     options.push(button('撤销今天的手动记录', 'option', () => {
-      if (site.outcome === 'relogin') Studio.undoLogins(site);
-      site.signed = '';
-      site.last = '';
-      data.history = data.history.filter(e => !((e.period || e.day) === periodKey(site) && e.url === site.url && e.result === site.outcome));
-      site.outcome = '';
-      persist();
+      const previous = data;
+      const cleared = { ...site, signed:'', last:'', outcome:'' };
+      const sites = data.sites.map(s => s === site ? cleared : s);
+      const history = data.history.filter(e => !((e.period || e.day) === periodKey(site) && e.url === site.url && e.result === site.outcome));
+      if (!persist({ ...data, sites, history })) return;
+      if (site.outcome === 'relogin' && !Studio.undoLogins(site, previous.history)) {
+        if (persist(previous)) return;
+        toast('记录已撤销，账号状态未保存，请核对账号设置');
+      }
       closeSheet();
       render();
     }));
@@ -693,14 +769,7 @@ function manage(site) {
   options.push(button('移除站点', 'option danger', () => {
     sheet('移除' + site.name + '？', node('p', '', (enrolled(site) ? '自动重登信息将一并删除。' : '') +
       '历史记录会保留。如需退出账号，请先在站点内退出。'),
-      button('确认移除', 'primary danger', () => {
-        if (!forgetAgent(site)) return;
-        preserveReceipt(site);
-        data.sites = data.sites.filter(s => s !== site);
-        persist();
-        closeSheet();
-        render();
-      }));
+      button('确认移除', 'primary danger', () => saveSite(site)));
   }));
   sheet(site.name, ...options);
 }
@@ -714,22 +783,12 @@ function chooseAgent(site) {
     const pick = button('', 'template', () => {
       if (existing) return manage(existing);
       const apply = () => {
-        if (site) {
-          if (!forgetAgent(site)) return;
-          // Keep the station's name and daily progress but never carry a balance or
-          // an account configuration across origins.
-          preserveReceipt(site);
-          site.submittedDay = '';
-          site.url = page;
-          site.label = '';
-          site.joined = false;
-          site.lastDay = site.last = '';
-          delete site.balance;
-          delete site.balanceIssue;
-        } else data.sites.push(newSite({ name: 'AgentRouter', url: page }));
-        persist();
-        closeSheet();
-        render();
+        // Keep the name and daily progress, never a balance from the previous origin.
+        const replacement = site ? { ...site, url:page, label:'', joined:false, submittedDay:'', lastDay:'', last:'' } :
+          newSite({ name:'AgentRouter', url:page });
+        delete replacement.balance;
+        delete replacement.balanceIssue;
+        if (!saveSite(site, replacement)) return;
         toast('已选择 ' + host + '，请在此地址单独登录');
       };
       if (!site) return apply();
@@ -748,11 +807,7 @@ function addSheet() {
   const choices = templates.map(p => {
     const pick = button('', 'template', () => {
       if (agentEntry(p)) return chooseAgent();
-      data.sites.push(newSite(p));
-      persist();
-      closeSheet();
-      render();
-      toast('已添加' + p.name);
+      if (saveSite(null, newSite(p))) toast('已添加' + p.name);
     });
     const description = needsRelogin(p) ? '重新登录' : p.name === 'freegg' ? '访问仪表盘' : '签到页';
     pick.append(...identity(p, new URL(p.url).hostname + ' · ' + description), icon('plus'));
@@ -807,21 +862,7 @@ function edit(site) {
     }
     const label = buttonText.input.value.trim();
     const values = { name: title, url: url.href, label };
-    if (site) {
-      if (agentPage(site) !== agentPage(values) && !forgetAgent(site)) return;
-      if (site.url !== url.href) {
-        preserveReceipt(site);
-        delete site.balance;
-        delete site.balanceIssue;
-        Object.assign(site, newSite({ outcome: '', submittedDay: '', lastDay: '', outcomeVia: '', via: '' }));
-      }
-      Object.assign(site, values);
-    } else {
-      data.sites.push(newSite(values));
-    }
-    persist();
-    closeSheet();
-    render();
+    saveSite(site, site && site.url === url.href ? { ...site, ...values } : newSite(values));
   };
   sheet(site ? '编辑站点' : '自定义站点', name.label, link.label, buttonText.label, reward, hint,
     error, button('保存', 'primary', save));
@@ -1085,9 +1126,7 @@ function autoRun() {
   const regular = data.lastAuto !== dayKey();
   const flowDue = data.lastFlowAuto !== periodKey(flowPreset);
   if (!regular && !flowDue) return;
-  data.lastAuto = dayKey();
-  data.lastFlowAuto = periodKey(flowPreset);
-  persist();
+  if (!persist({ ...data, lastAuto:dayKey(), lastFlowAuto:periodKey(flowPreset) })) return;
   const available = data.sites.filter(s => (flowEntry(s) ? flowDue : regular) &&
     !complete(s) && (canRelogin(s) || (s.joined && !needsRelogin(s) &&
     !['login', 'verify', 'unconfirmed', 'limited'].includes(statusFor(s)))));
@@ -1183,13 +1222,13 @@ $('batch').onclick = () => {
   run(todo, 'batch');
 };
 $('history').onclick = () => historySheet();
-$('balances').onclick = balanceSheet;
+$('balances').onclick = () => balanceSheet();
 $('add').onclick = addSheet;
 $('auto').onchange = () => {
-  data.auto = $('auto').checked;
-  data.lastAuto = dayKey();
-  data.lastFlowAuto = periodKey(flowPreset);
-  persist();
+  if (!persist({ ...data, auto:$('auto').checked, lastAuto:dayKey(), lastFlowAuto:periodKey(flowPreset) })) {
+    $('auto').checked = data.auto;
+    return;
+  }
   toast(data.auto ? '明天首次打开时开始自动签到' : '已关闭首开签到');
 };
 $('results').onclick = resultSheet;

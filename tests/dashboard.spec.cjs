@@ -167,18 +167,378 @@ test('多账号只由本人重登，分开记录登录与余额，关联配置�
   assert.equal((await calls(page)).length, 0);
 });
 
-async function rejectNextStudioWrite(page) {
-  await page.evaluate(() => {
+const rejectNextStudioWrite = page => rejectNextWrite(page, 'shiqian.studio.v1');
+async function rejectNextWrite(page, store='shiqian.v1') {
+  await page.evaluate(store => {
     const original = Storage.prototype.setItem;
     Storage.prototype.setItem = function (key, value) {
-      if (key === 'shiqian.studio.v1') {
+      if (key === store) {
         Storage.prototype.setItem = original;
         throw new DOMException('full', 'QuotaExceededError');
       }
       return original.call(this, key, value);
     };
-  });
+  }, store);
 }
+
+test('额度朗读包含上次读数、明细与错误，隐藏后不在控件名称里暴露金额', async t => {
+  const page = await dashboard(t);
+  await page.evaluate(() => {
+    saveBalance(data.sites[0], { total:0, unit:'$' });
+    saveBalance(data.sites[3], { total:19.25, permanent:7.5, unit:'$' });
+    saveBalance(data.sites[3], null, 'network');
+  });
+  await page.click('#balances');
+  const opened = pattern => page.getByRole('button', { name: pattern });
+  assert.equal(await opened(/星驰公益.*23:59.*\$0\.00/).count(), 1);
+  assert.equal(await opened(/OpenMinds.*连接失败.*上次.*23:59.*\$19\.25.*每日 \$11\.75.*永久 \$7\.50/).count(), 1);
+  assert.equal(await opened(/casa.*尚未刷新/).count(), 1);
+  await press(page, '隐藏金额');
+  assert.equal(await opened(/OpenMinds.*连接失败.*金额已隐藏/).count(), 1);
+  assert.equal(await opened(/\$|每日 11|永久 7/).count(), 0);
+  await opened(/打开OpenMinds额度页/).click();
+  assert.equal((await calls(page)).at(-1).mode, 'balanceView');
+});
+
+test('账号额度朗读区分窗口、已确认金额和待核对状态', async t => {
+  const page = await separateWallets(t);
+  await page.click('.agent-profiles');
+  await linkWallet(page, 0, 30);
+  await page.click('#close');
+  await page.click('#balances');
+  const entries = page.locator('.profile-wallet');
+  assert.equal(await entries.getByRole('button', {name:/账号额度 A.*\$30\.00/}).count(), 1);
+  assert.equal(await entries.getByRole('button', {name:/账号额度 B.*点此登录并核对账号/}).count(), 1);
+  await press(page, '隐藏金额');
+  assert.equal(await entries.getByRole('button', {name:/账号额度 A.*金额已隐藏/}).count(), 1);
+  assert.equal(await entries.getByRole('button', {name:/\$30/}).count(), 0);
+});
+
+test('主面板保存失败时不误报首开开关已生效，也不把更改带到下一次写入', async t => {
+  const page = await dashboard(t);
+  await rejectNextWrite(page);
+  await page.click('#auto');
+  assert.match(await page.textContent('#toast'), /未保存/);
+  assert.equal(await page.isChecked('#auto'), false);
+  await page.click('#balances');
+  await press(page, '隐藏金额');
+  await page.reload();
+  assert.equal(await page.isChecked('#auto'), false);
+  await page.click('#auto');
+  await rejectNextWrite(page);
+  await page.click('#auto');
+  assert.match(await page.textContent('#toast'), /未保存/);
+  assert.equal(await page.isChecked('#auto'), true);
+  await page.click('#auto');
+  await page.reload();
+  assert.equal(await page.isChecked('#auto'), false);
+});
+
+test('主面板隐藏金额后，显示操作保存失败不能暴露原余额', async t => {
+  const page = await dashboard(t);
+  await page.evaluate(() => saveBalance(data.sites[0], {total:1234.5,unit:'$'}));
+  await page.click('#balances');
+  await press(page,'隐藏金额');
+  await rejectNextWrite(page);
+  await press(page,'显示金额');
+  assert.match(await page.textContent('#toast'), /未保存/);
+  assert.doesNotMatch(await page.textContent('body'), /1,234\.50/);
+  assert.equal(await page.getByRole('button',{name:'显示金额'}).count(), 1);
+  await page.click('#close');
+  await page.click('#auto');
+  await page.reload();
+  assert.equal(await page.locator('.quota-caption').count(), 0);
+  await page.click('#balances');
+  await press(page,'显示金额');
+  assert.equal(await page.locator('.balance-value').first().textContent(), '$1,234.50');
+});
+
+test('主面板首开日期保存失败时不自动发起任务，写入恢复后只运行一次', async t => {
+  const page = await dashboard(t);
+  await page.evaluate(() => { data.sites[0].joined=true; persist(); });
+  await page.click('#auto');
+  await midnight(page);
+  await rejectNextWrite(page);
+  await foreground(page);
+  assert.equal((await calls(page)).length,0);
+  assert.match(await page.textContent('#toast'), /未保存/);
+  await foreground(page);
+  assert.equal((await calls(page)).length,1);
+  await reply(page,'network');
+  await page.click('#close');
+  await page.reload();
+  await foreground(page);
+  assert.equal((await calls(page)).length,0);
+});
+
+test('主面板隐藏操作写入失败时立即遮住金额，提醒偏好未保存', async t => {
+  const page = await dashboard(t);
+  await page.evaluate(() => saveBalance(data.sites[0], { total:891.23, unit:'$' }));
+  await page.click('#balances');
+  await rejectNextWrite(page);
+  await press(page, '隐藏金额');
+  assert.match(await page.textContent('#toast'), /已隐藏.*未保存/);
+  assert.doesNotMatch(await page.textContent('body'), /891\.23/);
+  assert.equal(await page.getByRole('button',{name:/891\.23/}).count(), 0);
+});
+
+test('站点保存失败保留表单，再次保存只增加一次，取消编辑不污染后续写入', async t => {
+  const page = await dashboard(t);
+  await page.click('#add');
+  await page.getByLabel('站点名称').fill('初稿');
+  await page.getByLabel('签到页地址').fill('https://local.invalid/first');
+  await rejectNextWrite(page);
+  await press(page,'保存');
+  assert.equal(await page.textContent('#total'), '8');
+  assert.equal(await page.getByLabel('站点名称').inputValue({ timeout:1500 }), '初稿');
+  await page.getByLabel('站点名称').fill('定稿');
+  await press(page, '保存');
+  assert.equal(await page.textContent('#total'), '9');
+  await page.getByLabel('管理定稿').click();
+  await press(page,'编辑站点');
+  await page.getByLabel('站点名称').fill('未保存');
+  await page.getByLabel('签到页地址').fill('https://local.invalid/changed');
+  await rejectNextWrite(page);
+  await press(page,'保存');
+  assert.equal(await page.isVisible('#shade'), true);
+  await page.click('#close');
+  await page.click('#auto');
+  await page.reload();
+  assert.deepEqual(await page.evaluate(() => data.sites.slice(8).map(s=>[s.name,s.url])),
+    [['定稿','https://local.invalid/first']]);
+});
+
+test('站点保存失败不丢原站待确认状态，移除和重新添加可在原弹窗重试', async t => {
+  const page = await dashboard(t);
+  await page.locator('.identity').first().click();
+  assert.equal(await page.evaluate(() => siteSubmitted(pending[0],'web')), true);
+  await page.reload();
+  await page.getByLabel('管理星驰公益').click();
+  await press(page,'移除站点');
+  await rejectNextWrite(page);
+  await press(page, '确认移除');
+  assert.equal(await page.textContent('#total'), '8');
+  assert.equal(await page.evaluate(()=>awaitingReceipt(data.sites[0]) && !data.pendingUntil), true);
+  await press(page,'确认移除');
+  assert.equal(await page.textContent('#total'),'7');
+  await page.click('#add');
+  await rejectNextWrite(page);
+  await page.locator('.template').click();
+  assert.match(await page.textContent('#toast'), /未保存/);
+  assert.equal(await page.textContent('#total'),'7');
+  await page.locator('.template').click();
+  await page.reload();
+  await page.locator('.identity').last().click();
+  assert.equal((await calls(page))[0].checkOnly, true);
+});
+
+test('站点保存失败不提前清除重登设置，原生删除被拒时保留原站点', async t => {
+  const page = await dashboard(t);
+  await enableAgent(page);
+  await page.getByLabel('管理AgentRouter').click();
+  await press(page,'选择 AgentRouter 地址');
+  await page.getByText('ps.air-outer.com',{exact:true}).click();
+  await rejectNextWrite(page);
+  await press(page, '确认切换');
+  assert.equal(await page.evaluate(()=>enrollment), 'ready');
+  assert.match(await page.textContent('#toast'), /未保存/);
+  const siteUrls = () => page.evaluate(()=>[data.sites[5].url,JSON.parse(localStorage.getItem('shiqian.v1')).sites[5].url]);
+  assert.deepEqual(await siteUrls(), [original,original]);
+  await page.evaluate(()=>{window.forget=Shiqian.forgetAgent; Shiqian.forgetAgent=()=>false;});
+  await press(page, '确认切换');
+  assert.match(await page.textContent('#toast'), /删除自动重登信息失败/);
+  assert.deepEqual(await siteUrls(), [original,original]);
+  await page.evaluate(()=>{Shiqian.forgetAgent=window.forget;});
+  await press(page, '确认切换');
+  assert.equal(await page.evaluate(()=>enrollment), 'off');
+  assert.deepEqual(await siteUrls(), [alternate,alternate]);
+});
+
+test('站点保存失败时手动记录和撤销均不改变首页计数或历史，重试没有重复', async t => {
+  const page = await dashboard(t);
+  await page.getByLabel('管理星驰公益').click();
+  await press(page,'手动记录今日已签');
+  await rejectNextWrite(page);
+  await press(page,'确认已签');
+  const check = async n => {
+    assert.equal(await page.textContent('#count'), String(n));
+    assert.equal(await page.evaluate(()=>data.history.length), n);
+    assert.equal(await page.evaluate(()=>JSON.parse(localStorage.getItem('shiqian.v1')).history.length),n);
+  };
+  await check(0);
+  await press(page,'确认已签');
+  await check(1);
+  await page.getByLabel('管理星驰公益').click();
+  await rejectNextWrite(page);
+  await press(page,'撤销今天的手动记录');
+  await check(1);
+  await press(page,'撤销今天的手动记录');
+  await page.reload();
+  await check(0);
+});
+
+test('档案删除保存失败时保留独立窗口和 AI 关联，重试成功后只清理一次', async t => {
+  const page = await separateWallets(t);
+  const initial = await studioData(page);
+  initial.configs = [{id:'c'.repeat(32),name:'关联',account:initial.profiles[0].id}];
+  await page.evaluate(s=>localStorage.setItem('shiqian.studio.v1',JSON.stringify(s)), initial);
+  await page.reload();
+  await page.click('.agent-profiles');
+  await page.locator('.studio-card').first().getByText('编辑',{exact:true}).click();
+  await press(page,'删除账号记录');
+  await rejectNextStudioWrite(page);
+  await press(page,'确认');
+  assert.deepEqual(await page.evaluate(()=>retired),[]);
+  assert.deepEqual(await studioData(page),initial);
+  await press(page, '确认');
+  assert.deepEqual(await page.evaluate(()=>retired),[{url:original,id:initial.profiles[0].webId}]);
+  const saved = await studioData(page);
+  assert.equal(saved.configs[0].account,'');
+  assert.deepEqual(saved.profiles.map(p=>p.name),['B']);
+});
+
+test('额度状态筛选只改变可见项目，保留隐藏设置，一次重试后回到完整列表', async t => {
+  const page = await dashboard(t, 320);
+  await page.evaluate(() => {
+    saveBalance(data.sites[0],{total:0,unit:'$'});
+    saveBalance(data.sites[1],null,'network');
+    saveBalance(data.sites[2],null,'verify');
+    saveBalance(data.sites[3],null,'limited');
+    persist();
+  });
+  await page.click('#balances');
+  const visible = () => page.locator('.balance-item:visible .balance-line strong:first-child').allTextContents();
+  const active = () => page.locator('.balance-summary [aria-pressed=true]').textContent();
+  assert.equal(await page.getByRole('group',{name:'按额度状态筛选'}).count(),1);
+  assert.equal(await active(),'全部 8');
+  const summaryTop = async () => (await page.locator('.balance-summary').boundingBox()).y;
+  const top = await summaryTop();
+  await press(page,'已读 1');
+  assert.deepEqual(await visible(),['星驰公益']);
+  assert.ok(Math.abs((await summaryTop()) - top) < 1, '筛选后按钮保持原位');
+  assert.equal(await page.getByText('只重试失败 · 1').isVisible(),false);
+  await press(page,'未查 4');
+  assert.deepEqual(await visible(),['freegg','AgentRouter','ChatflowsAI','AnyRouter']);
+  await press(page,'待处理 2');
+  assert.deepEqual(await visible(),['OmniAI','OpenMinds']);
+  await press(page,'隐藏金额');
+  assert.equal(await active(),'待处理 2');
+  assert.deepEqual(await visible(),['OmniAI','OpenMinds']);
+  await press(page,'全部 8');
+  assert.equal((await visible()).length,8);
+  await press(page,'可重试 1');
+  assert.deepEqual(await visible(),['casa']);
+  assert.deepEqual(await calls(page),[]);
+  await press(page,'只重试失败 · 1');
+  assert.deepEqual((await calls(page)).map(r=>r.name), ['casa']);
+  await walletReply(page,30.75);
+  assert.equal(await active(),'全部 8');
+  assert.equal((await visible()).length,8);
+  assert.equal(await page.getByText('可重试 1',{exact:true}).count(),0);
+  assert.doesNotMatch(await page.textContent('body'),/30\.75/);
+});
+
+test('额度状态筛选随账号窗口分组，隐藏空分组，不把未核对窗口送去重试', async t => {
+  const page = await separateWallets(t);
+  await page.click('.agent-profiles');
+  await linkWallet(page,0,32.25);
+  await page.evaluate(()=>{ data.sites.push(newSite(presets[0])); saveBalance(data.sites[1],null,'network'); persist(); });
+  await page.click('#close');
+  await page.click('#balances');
+  assert.equal(await page.getByRole('button',{name:'全部 3'}).count(),1);
+  await press(page,'可重试 1');
+  assert.equal(await page.locator('.agent-wallets:visible').count(),0);
+  assert.equal(await page.locator('.profile-wallet:visible').count(),0);
+  await press(page,'待处理 1');
+  assert.equal(await page.locator('.agent-wallets:visible').count(),1);
+  assert.equal(await page.locator('.balance-item:visible').count(),1);
+  assert.equal(await page.getByRole('button',{name:/账号额度 B.*核对账号/}).count(),1);
+  await press(page,'已读 1');
+  assert.equal(await page.getByRole('button',{name:/账号额度 A.*32\.25/}).count(),1);
+  await press(page,'全部 3');
+  assert.equal(await page.locator('.balance-item:visible').count(),3);
+  assert.equal((await calls(page)).length,1);
+});
+
+test('额度状态筛选在全部未查时只展示计数，空列表不产生空筛选', async t => {
+  const page = await dashboard(t);
+  await page.click('#balances');
+  assert.equal(await page.locator('.balance-summary').textContent(),'未查 8');
+  assert.equal(await page.locator('.balance-summary button').count(),0);
+  await page.evaluate(()=>{data.sites=[];balanceSheet();});
+  assert.equal(await page.locator('.balance-summary:visible').count(),0);
+  assert.equal(await page.locator('.balance-dock').count(),0);
+});
+
+test('删除 AI 配置写入失败时保留配置并说明已清的内容，可以原地重试',async t=>{
+  const page = await dashboard(t);
+  await setupAi(page);
+  await press(page,'编辑配置');
+  await press(page,'删除配置');
+  await rejectNextStudioWrite(page);
+  await press(page,'确认');
+  await page.locator('#toast').waitFor({state:'visible',timeout:1800});
+  assert.match(await page.textContent('#toast'), /密钥.*记录.*已清除.*配置.*保留/);
+  assert.equal((await studioData(page)).configs.length,1);
+  await press(page,'取消');
+  await page.click('#close');
+  await page.click('#aiCenter');
+  assert.match(await page.textContent('.config-entry'),/待设密钥/);
+  await page.click('.config-entry');
+  await press(page,'编辑配置');
+  await press(page,'删除配置');
+  await press(page,'确认');
+  await page.getByText('暂无测试配置').waitFor();
+  assert.equal((await studioData(page)).configs.length,0);
+});
+
+test('撤销重登记录时档案写入失败，两处状态均保留，重试后才一起撤销', async t => {
+  const page = await separateWallets(t);
+  await page.click('.agent-profiles');
+  await page.locator('.studio-card').first().getByText('去重登').click();
+  await reply(page,'relogin');
+  await page.click('#close');
+  const saved = () => page.evaluate(()=>JSON.parse(localStorage.getItem('shiqian.v1')));
+  const before = await saved();
+  const profiles = (await studioData(page)).profiles;
+  assert.equal(before.history[0].profileId, profiles[0].id);
+  assert.equal(profiles[0].status, 'relogin');
+  await page.getByLabel('管理AgentRouter').click();
+  await rejectNextStudioWrite(page);
+  await press(page, '撤销今天的手动记录');
+  assert.match(await page.textContent('#toast'), /未保存/);
+  assert.deepEqual(await saved(),before);
+  assert.deepEqual((await studioData(page)).profiles,profiles);
+  assert.equal(await page.textContent('#count'),'1');
+  await press(page,'撤销今天的手动记录');
+  await page.reload();
+  assert.equal(await page.textContent('#count'),'0');
+  assert.equal((await saved()).history.length,0);
+  const after = (await studioData(page)).profiles;
+  assert.equal(after[0].status,undefined);
+  assert.equal(after[0].lastLogin,undefined);
+  assert.deepEqual(after[1],profiles[1]);
+});
+
+test('手动记录遇到存储失败，不挤掉已有的第 500 条历史或待确认标记', async t => {
+  const page = await dashboard(t);
+  await page.evaluate(()=>{
+    data.history=Array.from({length:500},(_,i)=>({day:'2026-10-12',name:'原记录 '+i,url:'https://local.invalid/',result:'manual',time:'13:00'}));
+    data.sites[0].submittedDay=periodKey(data.sites[0]);
+    persist();
+    render();
+  });
+  await page.getByLabel('管理星驰公益').click();
+  await press(page,'手动记录今日已签');
+  await rejectNextWrite(page);
+  await press(page,'确认已签');
+  const state = () => page.evaluate(()=>[data.history.length, data.history.at(-1).name, awaitingReceipt(data.sites[0])]);
+  assert.deepEqual(await state(), [500,'原记录 499',true]);
+  await press(page,'确认已签');
+  await page.reload();
+  assert.deepEqual(await state(), [500,'原记录 498',true]);
+  assert.equal(await page.textContent('#count'),'1');
+});
 
 test('存储写满后重新保存提示词，只保留一份且请求数准确', async t => {
   const page = await dashboard(t);
@@ -733,7 +1093,7 @@ test('只重试失败的额度，跳过已有结果、未查、登录、验证�
   await page.click('#balances');
   const summary = page.locator('.balance-summary');
   assert.equal(await summary.count(), 1);
-  assert.equal(await summary.textContent(), '已读 1 · 可重试 2 · 待处理 4 · 未查 1');
+  assert.deepEqual(await summary.locator('button').allTextContents(), ['全部 8','已读 1','可重试 2','待处理 4','未查 1']);
   assert.doesNotMatch(await page.textContent('#body'), /\$0/);
   assert.equal(await page.evaluate(() => document.querySelector('#body').scrollWidth <= document.querySelector('#body').clientWidth), true);
   await press(page, '只重试失败 · 2');
@@ -742,7 +1102,7 @@ test('只重试失败的额度，跳过已有结果、未查、登录、验证�
   assert.ok(requests.every(r => r.mode === 'balance' && r.checkOnly && !r.autoLogin));
   await walletReply(page, 123.45);
   await reply(page, 'network');
-  assert.equal(await summary.textContent(), '已读 2 · 可重试 1 · 待处理 4 · 未查 1');
+  assert.deepEqual(await summary.locator('button').allTextContents(), ['全部 8','已读 2','可重试 1','待处理 4','未查 1']);
   assert.doesNotMatch(await page.textContent('#body'), /123\.45/);
   await press(page, '只重试失败 · 1');
   assert.equal((await calls(page)).at(-1).name, 'casa');

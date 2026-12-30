@@ -52,6 +52,7 @@ test('iOS：本地首页正常加载，宽度 320 也可查看额度，单独刷
   assert.equal(read.balance,true);
   await events(p,answer(read,{total:0,unit:'$',other:'discard'}));
   assert.equal(await p.locator('.balance-value').nth(4).innerText(),'$0.00');
+  assert.equal(await p.getByRole('button',{name:/打开freegg额度页.*\$0\.00/}).count(),1);
   const saved=(await calls(p,'save')).at(-1).value;
   assert.doesNotMatch(saved,/discard/);
   assert.equal(JSON.parse(saved).history.length,0);
@@ -123,6 +124,12 @@ test('iOS：只重试失败额度仅打开匹配页面，限流与待登录的�
       await events(p, answer((await calls(p,'read')).at(-1), result));
     }
   }
+  await p.getByRole('button', {name:'待处理 2'}).click();
+  assert.equal(await p.locator('.balance-item:visible').count(),2);
+  await p.getByRole('button', {name:'可重试 1'}).click();
+  assert.equal(await p.locator('.balance-item:visible').count(),1);
+  assert.equal(await p.getByRole('button',{name:/星驰公益.*连接失败/}).count(),1);
+  assert.equal((await calls(p,'open')).length,3);
   await p.getByRole('button', {name:'只重试失败 · 1'}).click();
   const jobs = await calls(p,'open');
   assert.equal(jobs.length, 4);
@@ -248,6 +255,8 @@ test('预览：不连接外网即可体验失败查额重试、模拟模型对�
   await p.locator('[data-act=balance]').click();
   await f.locator('.balance-item').first().waitFor();
   assert.equal(await f.getByText('只重试失败 · 1').count(), 1);
+  await f.getByRole('button',{name:'可重试 1',exact:true}).click();
+  assert.equal(await f.locator('.balance-item:visible').count(),1);
   await f.getByText('只重试失败 · 1').click();
   await f.getByText('已读 8', {exact:true}).waitFor();
   assert.equal(await f.locator('.balance-value').first().textContent(), '$1,156.80');
