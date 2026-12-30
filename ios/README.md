@@ -45,6 +45,10 @@ node ios/Tests/run-webkit.cjs
 
 ## 参与测试
 
+本仓库的[八站版本 3ccb994](https://github.com/sstxww/shiqian/commit/3ccb994f658a3c07140b2bae01502bd03a146278) 通过了 [Xcode 26.6 设备构建和 iPhone 模拟器启动检查](https://github.com/sstxww/shiqian/actions/runs/52657302544)。模拟器进入首页，显示 8 个站点。已核对未签名 IPA 的 SHA-256 和 10 个网页资源。共享页面和 iOS 交互的 133 组离线用例在 Chrome、WebKit 上分别通过。
+
+以下结果对应上游已发布的七站 Beta 1。
+
 [Xcode 16.4 构建与模拟器检查](https://github.com/DALAODAN123/shiqian/actions/runs/49109977972) 已通过。模拟器验证了应用启动、七个预设站点、多账号管理、AI 测试入口和额度列表。另有 72 组 WebKit 离线用例通过。[查看 iPhone 模拟器截图](https://github.com/DALAODAN123/shiqian/releases/download/ios-v1.4.1-beta.1/Shiqian-iOS-1.4.1-beta.1-simulator.png)。
 
 真机安装、钥匙串持久化、第三方登录和真实站点发放仍需验证，未用真实密钥运行付费测试。欢迎在 [Issues](https://github.com/DALAODAN123/shiqian/issues) 反馈系统版本、具体站点和复现步骤，也欢迎提交 [PR](https://github.com/DALAODAN123/shiqian/pulls)。请移除截图中的账号信息、密钥和令牌。
