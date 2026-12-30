@@ -1,7 +1,7 @@
 /* The native view already sits inside the device's safe area. */
 :root { font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; color-scheme: light; }
 body { -webkit-touch-callout:none; }
-input[type="text"] { font-size:16px; -webkit-user-select:text; user-select:text; }
+input[type="text"], input[type="search"] { font-size:16px; -webkit-user-select:text; user-select:text; }
 #body { overscroll-behavior:contain; }
 #shade { backdrop-filter:blur(4px); -webkit-backdrop-filter:blur(4px); }
 .sheet { padding-bottom:8px; }

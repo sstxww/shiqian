@@ -2,7 +2,13 @@
 (function demo(mount, app) {
   const tasks = new Map();
   const logs=new Map();
-  let aiSession=0;
+  let aiSession=0, busyOnce=true;
+  const sample = {
+    id:'offline-demo', name:'离线示例 · 三个模型', account:'', base:'https://demo.invalid/v1',
+    type:'chat', timeout:60, limit:2, manual:[], fetched:Date.now(),
+    models:['demo-fast','demo-reasoning','demo-mini'], selected:['demo-fast','demo-reasoning','demo-mini'],
+    prompts:[{name:'问候',text:'你好',on:true},{name:'加法',text:'3 + 5 等于几？',on:true}]
+  };
   let saved = '', account = {}, verified = false;
   const amounts = { '星驰公益':1156.8, casa:320, OmniAI:496.2, OpenMinds:200, freegg:18.54,
                     AgentRouter:42.8, ChatflowsAI:366.57, AnyRouter:15.25 };
@@ -34,9 +40,18 @@
     if(op==='aiCancel')aiSession++;
     if(op==='aiRequest') {
       const {seq,type,model}=m.spec, session=aiSession;
-      const result=type==='models'?{models:['demo-fast','demo-reasoning','demo-mini']}:
-        {returned:model,answer:'这是一条模拟回复，未发送请求。',ms:235,http:200,usage:{total_tokens:16}};
-      later(()=>{if(session===aiSession)emit('aiResult',null,{seq,result})},380);
+      const example=m.spec.id===sample.id;
+      const ms=example && model==='demo-fast'?120:example && model==='demo-reasoning'?680:320;
+      let result;
+      if(type==='models')result={models:sample.models};
+      else if(example && model==='demo-reasoning' && busyOnce) {
+        busyOnce=false;
+        result={error:'模拟服务繁忙，点「重试失败」再次体验。',ms,http:503};
+      } else {
+        const returned=example && model==='demo-mini'?'demo-mini-v2':model;
+        result={returned,answer:'这是一条模拟回复，未发送请求。',ms,http:200,usage:{total_tokens:16}};
+      }
+      later(()=>{if(session===aiSession)emit('aiResult',null,{seq,result})},ms);
     }
     if(op==='aiHistory') {
       const items=logs.get(id)||[];
@@ -89,7 +104,7 @@
       later(()=>{if(tasks.has(id))emit('reply',id,{value,ticket:m.ticket})},110);
     }
   }
-  mount({},app,receive);
+  mount({studio:JSON.stringify({profiles:[],configs:[sample]}),aiKeys:{[sample.id]:sample.base}},app,receive);
   window.previewAction = function(action) {
     if(!overlay.hidden||!document.querySelector('#running').hidden)return;
     window.closeSheet();

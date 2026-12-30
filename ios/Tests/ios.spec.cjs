@@ -80,6 +80,64 @@ test('iOS：从七站升级时新增 AnyRouter，独立查额不改签到进度'
   assert.equal(saved.history.length,0);
   assert.equal(await p.locator('#count').innerText(),'0');
 });
+test('iOS：移除重加未收到回执的站点，重启后只发核对指令', async t => {
+  const p = await open(t);
+  await p.click('#batch');
+  const [{id}] = await calls(p, 'open');
+  await events(p, loaded(id), 'tick');
+  const [request] = await calls(p, 'read');
+  await events(p, answer(request, 'api:reserve'));
+  const marker = (await calls(p, 'save')).at(-1);
+  await events(p, {op:'saved',ok:true,serial:marker.serial});
+  assert.equal((await calls(p, 'read')).at(-1).phase, 'issue');
+  await p.click('#cancel');
+  await p.getByLabel('管理星驰公益').click();
+  await p.getByText('移除站点').click();
+  await p.getByText('确认移除').click();
+  await p.click('#add');
+  await p.locator('.template').filter({hasText:'星驰公益'}).click();
+  const saved = (await calls(p, 'save')).filter(m => m.key === 'shiqian.v1').at(-1).value;
+  const next = await open(t, 320, {saved});
+  await next.locator('.item').filter({hasText:'星驰公益'}).locator('.identity').click();
+  const [job] = await calls(next, 'open');
+  await events(next, loaded(job.id), {op:'check',id:job.id}, 'tick');
+  const [first] = await calls(next, 'read');
+  assert.equal(first.phase, 'check');
+  await events(next, answer(first, 'api:reserve'), 'tick');
+  const reads = await calls(next, 'read');
+  assert.deepEqual(reads.map(r => r.phase), ['check','check']);
+  await events(next, answer(reads.at(-1), 'api:done'), 'tick');
+  assert.equal((await calls(next,'read')).at(-1).balance, true);
+  assert.equal(await next.textContent('#count'), '1');
+});
+
+test('iOS：只重试失败额度仅打开匹配页面，限流与待登录的站点不参与', async t => {
+  const p = await open(t, 320);
+  await p.click('#balances');
+  for (const [name, result] of [['星驰公益','network'], ['casa','limited'], ['OmniAI','login']]) {
+    await p.getByLabel('刷新额度' + name, {exact:true}).click();
+    const {id} = (await calls(p,'open')).at(-1);
+    if (result === 'network') await events(p, {op:'network',id});
+    else {
+      await events(p, loaded(id), 'tick');
+      await events(p, answer((await calls(p,'read')).at(-1), result));
+    }
+  }
+  await p.getByRole('button', {name:'只重试失败 · 1'}).click();
+  const jobs = await calls(p,'open');
+  assert.equal(jobs.length, 4);
+  assert.equal(jobs.at(-1).url, jobs[0].url);
+  assert.ok(jobs.every(r => r.mode === 'balance'));
+  await events(p, loaded(jobs.at(-1).id), 'tick');
+  const reads = await calls(p,'read');
+  assert.ok(reads.every(r => r.balance));
+  await events(p, answer(reads.at(-1), {total:0,unit:'$'}));
+  assert.equal(await p.locator('.balance-value').first().textContent(),'$0.00');
+  assert.equal(await p.getByText(/只重试失败/).count(), 0);
+  assert.equal((await calls(p,'login')).length, 0);
+  assert.equal(await p.textContent('#count'), '0');
+});
+
 test('iOS：本机写入待确认记录后只提交一次，先确认签到再查额',async t=>{
   const p=await open(t);
   await p.click('#batch');
@@ -177,6 +235,40 @@ test('iOS：验证码继续排队，查额不触发重登，备用域名只发�
   await p.locator('#sheetTitle').getByText('签到结果').or(p.getByRole('heading',{name:'签到结果'})).first().waitFor();
   assert.match(await p.locator('#body').innerText(),/需验证/);
 });
+test('预览：不连接外网即可体验失败查额重试、模拟模型对比和定向重试', async t => {
+  const p = await browser.newPage({viewport:{width:1360,height:900}});
+  t.after(() => p.close());
+  p.setDefaultTimeout(6000);
+  const requests = [], errors = [];
+  p.on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()); });
+  p.on('pageerror', e => errors.push(e.message));
+  await p.context().setOffline(true);
+  await p.setContent(fs.readFileSync(path.join(root,'dist/Shiqian-iOS-preview.html'),'utf8'));
+  const f = p.frameLocator('iframe');
+  await p.locator('[data-act=balance]').click();
+  await f.locator('.balance-item').first().waitFor();
+  assert.equal(await f.getByText('只重试失败 · 1').count(), 1);
+  await f.getByText('只重试失败 · 1').click();
+  await f.getByText('已读 8', {exact:true}).waitFor();
+  assert.equal(await f.locator('.balance-value').first().textContent(), '$1,156.80');
+  assert.equal(await f.locator('.balance-value').nth(1).textContent(), '$305.00');
+  await p.locator('[data-act=ai]').click();
+  await f.getByText(/离线示例/).click();
+  await f.getByText('一键测试 · 6 次请求').click();
+  await f.getByText('仅失败 · 1').waitFor();
+  await f.getByLabel('结果排序').selectOption('fast');
+  assert.match(await f.locator('details summary').first().innerText(), /demo-fast/);
+  assert.match(await f.locator('.ai-summary').innerText(), /成功 5.*失败 1/);
+  assert.ok(await f.getByText('名称不一致 · 2').isVisible());
+  await f.getByText('仅失败 · 1').click();
+  await f.getByText('重试失败 · 1 次').click();
+  await f.locator('details[open] pre').first().waitFor();
+  assert.match(await f.locator('details[open]').innerText(), /demo-reasoning.*[\s\S]*模拟回复/);
+  assert.equal(await f.locator('#count').textContent(), '2');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(requests, []);
+});
+
 test('预览：离线完成八站，依次处理两项手动操作，展示所有余额',async t=>{
   const p=await browser.newPage({viewport:{width:1360,height:900}});
   t.after(()=>p.close());

@@ -69,6 +69,7 @@ public final class OfflineChecks extends Instrumentation {
             testAnyRouter("balance", false);
             testAnyRouter("batch", true);
             testAnyRouter("batch", false);
+            testDashboardRecovery();
             out.putString("summary", "PASS " + count + " offline Android assertions");
             finish(-1, out);
         } catch (Throwable e) {
@@ -437,6 +438,36 @@ public final class OfflineChecks extends Instrumentation {
         check("verify".equals(AgentLogin.outcome(info)), "MFA");
         check("accountError".equals(AgentLogin.outcome(new JSONObject().put("success", false))), "rejection");
     }
+    private void testDashboardRecovery() throws Exception {
+        // Simulate leaving immediately after the reservation, before a history entry is written.
+        js("closeSheet();window.originalSite=data.sites.find(s=>s.url===anyPreset.url);"
+                + "originalSite.signed=originalSite.last=originalSite.submittedDay='';"
+                + "data.history=data.history.filter(e=>e.url!==originalSite.url);"
+                + "job={mode:'single',queue:[],total:1,active:new Map([[61,originalSite]]),limit:1}");
+        check("true".equals(js("siteSubmitted(61,'web')")), "save pending site before removing");
+        js("job=null;manage(originalSite);$('body').querySelector('.option.danger').click();"
+                + "$('body').querySelector('.primary.danger').click()");
+        check("true".equals(js("!data.sites.includes(originalSite) && !data.history.some(e=>e.url===anyPreset.url)")),
+                "pending removal without history");
+        runOnMainSync(home::reload);
+        await("typeof window.siteSubmitted==='function' && !window.originalSite && !data.sites.some(s=>s.url===anyPreset.url)",
+                "dashboard restarted after removal");
+        js("addSheet();Array.from($('body').querySelectorAll('.template')).find(b=>b.textContent.includes('AnyRouter')).click();"
+                + "window.restoredSite=data.sites.find(s=>s.url===anyPreset.url)");
+        check("true".equals(js("awaitingReceipt(restoredSite) && statusFor(restoredSite)==='unconfirmed'")),
+                "pending receipt restored on WebView restart");
+        check("true".equals(js("job={mode:'single',active:new Map([[62,restoredSite]])};!siteSubmitted(62,'web')")),
+                "restored site refuses duplicate submission");
+        check("true".equals(js("job=null;record(restoredSite,'done','web');!awaitingReceipt(restoredSite) && complete(restoredSite)")),
+                "receipt clears restored marker");
+        js("data.sites=[0,1,2,3].map(i=>newSite(presets[i]));"
+                + "saveBalance(data.sites[0],{total:0,unit:'$'});saveBalance(data.sites[1],null,'network');"
+                + "saveBalance(data.sites[2],null,'limited');data.hideBalances=true;balanceSheet()");
+        check("true".equals(js("document.querySelector('.balance-summary').textContent==='已读 1 · 可重试 1 · 待处理 1 · 未查 1'")),
+                "separate retriable and blocked balances");
+        check("true".equals(js("document.querySelector('.balance-dock .mini').textContent==='只重试失败 · 1'"
+                + " && !$('body').textContent.includes('$0.00')")), "retry button respects amount hiding");
+    }
     private String js(String code) throws Exception {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<String> result = new AtomicReference<>();
@@ -501,7 +532,7 @@ public final class OfflineChecks extends Instrumentation {
         js("closeSheet();window.sampleSite=data.sites.find(s=>s.url===anyPreset.url);"
                 + "sampleSite.signed=sampleSite.submittedDay=sampleSite.last='';delete sampleSite.balance;"
                 + "job={mode:'" + mode + "',queue:[],total:1,waiting:new Map(),people:new Map(),"
-                + "periods:new Map([[39,periodKey(sampleSite)]]),active:new Map([[39,sampleSite]]),limit:3};render()");
+                + "periods:new Map([[39,{key:periodKey(sampleSite),until:0}]]),active:new Map([[39,sampleSite]]),limit:3};render()");
         if (rejectSave) js("window.originalSet=Storage.prototype.setItem;"
                 + "Storage.prototype.setItem=()=>{throw new Error('offline storage full')}");
         try {

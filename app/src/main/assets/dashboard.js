@@ -113,7 +113,24 @@ function complete(site) {
   const profiles = profilesFor(site).filter(p => p.enabled);
   return profiles.length ? profiles.every(profileDone) : today;
 }
-const awaitingReceipt = site => site.submittedDay === periodKey(site);
+// Keep only the origin and original reset time when an entry is edited or removed.
+// A submission can be saved before there is any history to recover it from.
+function detachedUntil(site) {
+  const until = data.pendingUntil && data.pendingUntil[origin(site.url)];
+  return until > Date.now() ? until : 0;
+}
+const awaitingReceipt = site => site.submittedDay === periodKey(site) || detachedUntil(site) > 0;
+function expiredRequest(id, site) {
+  if (!job.periods) return false;
+  const started = job.periods.get(id);
+  return !started || started.key !== periodKey(site) || (started.until > 0 && Date.now() >= started.until);
+}
+function preserveReceipt(site) {
+  if (site.submittedDay !== periodKey(site)) return;
+  const reset = flowEntry(site) ? '12:00' : '00:00';
+  if (!data.pendingUntil) data.pendingUntil = {};
+  data.pendingUntil[origin(site.url)] = Date.parse(site.submittedDay + 'T' + reset + ':00+08:00') + 86400000;
+}
 let data = JSON.parse(localStorage.getItem(storeKey) || 'null') ||
   { sites: presets.map(newSite), history: [], auto: false, lastAuto: '' };
 let job = null;
@@ -224,6 +241,12 @@ function toast(message) {
   toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3000);
 }
 function persist() {
+  if (data.pendingUntil) {
+    for (const key of Object.keys(data.pendingUntil)) {
+      if (data.pendingUntil[key] <= Date.now()) delete data.pendingUntil[key];
+    }
+    if (!Object.keys(data.pendingUntil).length) delete data.pendingUntil;
+  }
   try {
     localStorage.setItem(storeKey, JSON.stringify(data));
     return true;
@@ -241,9 +264,17 @@ function record(site, result, via = '', profile = null) {
   site.last = result;
   site.via = via;
   site.lastDay = period;
-  if (result === 'unconfirmed') site.submittedDay = period;
+  if (result === 'unconfirmed') {
+    // The original origin already owns this pending state. Keep the history entry,
+    // but do not let legacy migration extend it to the edited URL's next reset.
+    if (detachedUntil(site)) site.last = '';
+    else site.submittedDay = period;
+  }
   // A manual mark can be undone. Availability and failed lookups cannot confirm a submission.
-  if (processed(result) && result !== 'manual') site.submittedDay = '';
+  if (processed(result) && result !== 'manual') {
+    site.submittedDay = '';
+    if (data.pendingUntil) delete data.pendingUntil[origin(site.url)];
+  }
   if (processed(result)) {
     site.signed = period;
     site.outcome = result;
@@ -464,7 +495,7 @@ function validBalance(value) {
     ['$', '¥', '￥', '额度'].includes(value.unit);
 }
 function balanceError(status) {
-  return ({login:'需网页登录', verify:'需本人验证', network:'连接失败', limited:'请求受限',
+  return ({login:'需网页登录', needsRelogin:'需网页登录', verify:'需本人验证', network:'连接失败', limited:'请求受限',
     isolation:'窗口不可用，请更新 WebView'})[status] || '未读到额度';
 }
 function saveBalance(site, value, status) {
@@ -489,7 +520,17 @@ function balanceSheet() {
     render();
     balanceSheet();
   }));
-  rows.push(top);
+  const summary = node('p', 'help balance-summary');
+  const retry = new Set();
+  let read = 0, attention = 0, unseen = 0;
+  function countBalance(row, available = true) {
+    if (!available) attention++;
+    else if ([balanceError('network'), balanceError('unknown')].includes(row.balanceIssue)) retry.add(row);
+    else if (row.balanceIssue) attention++;
+    else if (row.balance) read++;
+    else unseen++;
+  }
+  rows.push(top, summary);
   for (const site of sites) {
     const wallets = webAccounts(site);
     if (wallets.length) {
@@ -501,7 +542,8 @@ function balanceSheet() {
         const name = profileName(p);
         const snapshot = p.webConfirmed && p.balance;
         const row = node('div','balance-item profile-wallet');
-        const inspect = () => run([site],p.webConfirmed?'balance':'balanceView',p,true);
+        countBalance(p, Boolean(webSupported && p.webConfirmed && p.webId));
+        const inspect = () => run([site],p.webConfirmed?'balance':'balanceView',p,{fromBalances:true});
         const entry = button('','balance-open',inspect);
         const hint = !webSupported ? isolationHint : p.balanceIssue || (!p.webConfirmed ? '点此登录并核对账号' : '');
         const detail = [hint, snapshot ? (hint?'上次 ':'') + snapshotTime(snapshot) : ''].filter(Boolean).join(' · ');
@@ -519,6 +561,7 @@ function balanceSheet() {
       }
       continue;
     }
+    countBalance(site);
     const snapshot = site.balance;
     const issue = site.balanceIssue;
     const interactive = ['需网页登录', '需本人验证'].includes(issue);
@@ -553,7 +596,11 @@ function balanceSheet() {
     'AgentRouter 每个账号使用独立窗口。首次点账号登录并核对，之后可一起刷新。' : sites.some(needsRelogin) ?
     'AgentRouter 查的是网页账号。首次请点站名登录，再点「刷新额度」。' : '点站名打开网页，点右侧图标单独刷新。'));
   if (sites.length) {
+    summary.textContent = [['已读',read], ['可重试',retry.size], ['待处理',attention], ['未查',unseen]]
+      .filter(([,n]) => n).map(([label,n]) => label + ' ' + n).join(' · ');
     const actions = node('div', 'balance-dock');
+    if (retry.size) actions.append(button('只重试失败 · ' + retry.size, 'mini',
+      () => run(sites, 'balance', null, { balanceSelection: retry })));
     actions.append(button('刷新全部额度', 'primary', () => run(sites, 'balance')));
     rows.push(actions);
   }
@@ -648,6 +695,7 @@ function manage(site) {
       '历史记录会保留。如需退出账号，请先在站点内退出。'),
       button('确认移除', 'primary danger', () => {
         if (!forgetAgent(site)) return;
+        preserveReceipt(site);
         data.sites = data.sites.filter(s => s !== site);
         persist();
         closeSheet();
@@ -670,6 +718,8 @@ function chooseAgent(site) {
           if (!forgetAgent(site)) return;
           // Keep the station's name and daily progress but never carry a balance or
           // an account configuration across origins.
+          preserveReceipt(site);
+          site.submittedDay = '';
           site.url = page;
           site.label = '';
           site.joined = false;
@@ -760,6 +810,7 @@ function edit(site) {
     if (site) {
       if (agentPage(site) !== agentPage(values) && !forgetAgent(site)) return;
       if (site.url !== url.href) {
+        preserveReceipt(site);
         delete site.balance;
         delete site.balanceIssue;
         Object.assign(site, newSite({ outcome: '', submittedDay: '', lastDay: '', outcomeVia: '', via: '' }));
@@ -843,7 +894,7 @@ function resultSheet() {
 function needsAssistance(p) {
   return pendingProfile(p) && requiresLogin(profileStatus(p));
 }
-function run(sites, mode, profile = null, fromBalances = false) {
+function run(sites, mode, profile = null, { fromBalances = false, balanceSelection } = {}) {
   if (job || !sites.length) return;
   if (profileWindows && profile && (!webSupported || profile.retired || !profile.webId))
     return toast(!webSupported ? isolationHint : '账号窗口不可用，请重新打开账号列表');
@@ -864,11 +915,13 @@ function run(sites, mode, profile = null, fromBalances = false) {
   for (const site of sites) {
     const wallets = webAccounts(site);
     if (mode === 'balance' && wallets.length && !profile) {
-      const ready = wallets.filter(p => p.webConfirmed && webSupported);
+      const ready = wallets.filter(p => p.webConfirmed && webSupported && p.webId &&
+        (!balanceSelection || balanceSelection.has(p)));
       waiting.set(site, ready);
       queue.push(...ready.map(() => site));
       continue;
     }
+    if (balanceSelection && !balanceSelection.has(site)) continue;
     if (mode === 'assist' && !profile && multiAgent && agentEntry(site)) {
       const people = profilesFor(site).filter(needsAssistance);
       if (people.length) {
@@ -912,7 +965,7 @@ function next() {
     }
     const display = person || job.profile;
     job.active.set(id, site);
-    job.periods.set(id, periodKey(site));
+    job.periods.set(id, { key: periodKey(site), until: detachedUntil(site) });
     const isolated = profileWindows && display && !automatic;
     try {
       if (isolated && (!webSupported || !display.webId || display.page !== agentPage(site)))
@@ -968,7 +1021,7 @@ window.stopRun = function () {
 window.siteSubmitted = function (id, via) {
   if (!job || !job.active.has(id) || balanceMode(job.mode)) return false;
   const site = job.active.get(id);
-  if (awaitingReceipt(site) || (job.periods && job.periods.get(id) !== periodKey(site))) return false;
+  if (awaitingReceipt(site) || expiredRequest(id, site)) return false;
   site.submittedDay = periodKey(site);
   site.via = via || '';
   site.last = 'unconfirmed';
@@ -980,7 +1033,7 @@ window.siteSubmitted = function (id, via) {
 window.siteConfirmed = function (id, result, method) {
   if (!job || !job.active.has(id) || balanceMode(job.mode) || !['done', 'full', 'visited'].includes(result)) return;
   const site = job.active.get(id);
-  if (job.periods && job.periods.get(id) !== periodKey(site)) return;
+  if (expiredRequest(id, site)) return;
   record(site, result, method || '');
   render();
 };
@@ -1012,7 +1065,7 @@ window.siteResult = function (id, result, method, snapshot) {
     saveBalance(site, snapshot, result);
     persist();
   }
-  if (job.periods && job.periods.get(id) !== periodKey(site)) {
+  if (expiredRequest(id, site)) {
     next();
     return;
   }

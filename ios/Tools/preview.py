@@ -32,6 +32,7 @@ data.sites.forEach(site=>{
     site.balance = {total:demoBalances[site.name],unit:'$',at:Date.now()};
   }
 });
+saveBalance(data.sites[0],null,'network');
 record(data.sites[1],'done','api');
 record(data.sites[4],'visited');
 ''' + mark)

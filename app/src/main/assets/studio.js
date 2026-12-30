@@ -26,6 +26,15 @@ window.Studio = (() => {
     try { localStorage.setItem(storage, JSON.stringify(state)); return true; }
     catch (_) { toast('存储空间不足，设置未保存'); return false; }
   }
+  // A failed form save must not leave a draft in the next batch or the next write.
+  function saveChange(target, changes) {
+    const previous = { ...target };
+    Object.assign(target, changes);
+    if (save()) return true;
+    for (const key of Object.keys(changes)) delete target[key];
+    Object.assign(target, previous);
+    return false;
+  }
   function field(title, value, options, max = 48) {
     const select = Array.isArray(options);
     const label = node('label', 'studio-field', title);
@@ -255,9 +264,11 @@ window.Studio = (() => {
     const goBack = () => accounts(site);
     const rows = [back(goBack), help(origin(site.url)), name.label, method.label, primary('保存账号', () => {
       if (!name.value()) return toast('请填写昵称');
-      if (p) Object.assign(p, { name: name.value(), method: method.value() });
-      else state.profiles.push({ id: uid(), page: agentPage(site), name: name.value(), method: method.value() });
-      if (save()) goBack();
+      const values = { name: name.value(), method: method.value() };
+      const saved = p ? saveChange(p, values) : saveChange(state, {
+        profiles: [...state.profiles, { id: uid(), page: agentPage(site), ...values }]
+      });
+      if (saved) goBack();
     })];
     if (p && !p.vault) rows.push(button('删除账号记录', 'option danger', () => confirmAction('删除账号记录？',
       profileWindows ? '将清除该账号的独立网页窗口与额度。关联的 AI 配置转为独立配置，签到历史保留。' :
@@ -313,10 +324,10 @@ window.Studio = (() => {
         profileName(p) + '」。确认后，刷新全部额度将直接读取此窗口。'),
         node('strong','',data.hideBalances ? '金额已隐藏' : money(reading)),
         primary('确认保存到此账号',()=>{
-          p.balance = reading;
-          p.balanceIssue = '';
-          p.webConfirmed = true;
-          if (save()) { render(); backToList(); }
+          if (saveChange(p, {balance:reading, balanceIssue:'', webConfirmed:true})) {
+            render();
+            backToList();
+          }
         }),
         button('账号不对，重置此窗口','option danger',()=>{
           resetWindow(p); prepareWindows(); save(); render(); backToList();
@@ -325,9 +336,7 @@ window.Studio = (() => {
     }
     sheet('核对网页账号', help('请确认 ' + origin(p.page) + ' 当前登录的是「' + profileName(p) + '」再保存。本次读数仅来自网页。'),
       node('strong', '', data.hideBalances ? '金额已隐藏' : money(reading)), primary('确认保存到此账号', () => {
-        p.balance = reading;
-        save();
-        accounts(site);
+        if (saveChange(p, { balance: reading })) accounts(site);
       }), button('不关联', 'option', () => accounts(site)));
   }
 
@@ -422,15 +431,18 @@ window.Studio = (() => {
         if (!name.value()) return toast('请填写配置名称');
         if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600) return toast('超时范围为 1–600 秒');
         if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > 5) return toast('并发数范围为 1–5');
-        const config = c || { id: uid(), prompts: defaults() };
-        if (config.base !== base) {
-          if (c && !Shiqian.forgetAiKey(c.id)) return toast('清除原密钥失败，地址未更改');
-          Object.assign(config, { models: [], manual: [], selected: [], fetched: 0 });
-          if (lastRun && lastRun.c === c) lastRun = null;
+        const config = { name: name.value(), account: account.value(), base, type: type.value(), timeout: seconds, limit: concurrency };
+        const reset = c && c.base !== base;
+        if (reset && !Shiqian.forgetAiKey(c.id)) return toast('清除原密钥失败，地址未更改');
+        if (!c) Object.assign(config, { id: uid(), prompts: defaults() });
+        if (!c || reset) Object.assign(config, { models: [], manual: [], selected: [], fetched: 0 });
+        const saved = c ? saveChange(c, config) : saveChange(state, { configs: [...state.configs, config] });
+        if (!saved) {
+          if (reset) toast('存储空间不足，地址未更改，原密钥已清除');
+          return;
         }
-        Object.assign(config, { name: name.value(), account: account.value(), base, type: type.value(), timeout: seconds, limit: concurrency });
-        if (!c) state.configs.push(config);
-        if (save()) detail(config);
+        if (reset && lastRun && lastRun.c === c) lastRun = null;
+        detail(c || config);
       })];
     if (c) rows.push(button('删除配置', 'option danger', () => confirmAction('删除此配置？', '将同时清除密钥、模型、提示词和测试记录。', async () => {
       if (!Shiqian.forgetAiKey(c.id)) return toast('删除密钥失败');
@@ -446,7 +458,7 @@ window.Studio = (() => {
     const box = node('input');
     box.type = 'checkbox';
     box.checked = selected;
-    box.onchange = () => { change(box.checked); save(); };
+    box.onchange = () => { if (!change(box.checked)) box.checked = !box.checked; };
     label.append(box, node('span', '', title));
     return label;
   }
@@ -456,18 +468,23 @@ window.Studio = (() => {
     const manual = field('手动添加模型 ID', '', 'text', 256);
     const list = node('div', 'models-list');
     const status = node('b', 'studio-status');
-    const selected = new Set(c.selected);
+    let selected = new Set(c.selected);
     const filtered = () => allModels(c).filter(m => m.toLowerCase().includes(search.value().toLowerCase()));
     function update() {
-      c.selected = Array.from(selected);
       status.textContent = `已选 ${selected.size} / ${allModels(c).length}`;
+    }
+    function saveSelection(manual = c.manual) {
+      const saved = saveChange(c, { manual, selected: Array.from(selected) });
+      if (!saved) selected = new Set(c.selected);
+      update();
+      return saved;
     }
     function draw() {
       list.textContent = '';
       for (const m of filtered()) {
         list.append(bar(check(m, selected.has(m), on => {
           if (on) selected.add(m); else selected.delete(m);
-          update();
+          return saveSelection();
         }), small('单测', () => start(c, [m]))));
       }
       if (!list.childElementCount) list.append(help('暂无匹配模型，可拉取或手动添加。'));
@@ -478,8 +495,8 @@ window.Studio = (() => {
         if (mode === 'all' || (mode === 'invert' && !selected.has(m))) selected.add(m);
         else selected.delete(m);
       }
+      saveSelection();
       draw();
-      save();
     }
     search.input.oninput = draw;
     draw();
@@ -487,11 +504,10 @@ window.Studio = (() => {
       help('上次拉取　' + stamp(c.fetched)), manual.label, small('添加并选中', () => {
         const m = manual.value();
         if (!m) return toast('请输入模型 ID');
-        if (!c.manual.includes(m)) c.manual.push(m);
         selected.add(m);
+        if (!saveSelection(c.manual.includes(m) ? c.manual : [...c.manual, m])) return;
         search.input.value = manual.input.value = '';
         draw();
-        save();
       }), search.label, bar(small('全选', () => choose('all')), small('反选', () => choose('invert')), small('清空', () => choose('clear'))),
       help('批量选择只影响搜索结果。单测会使用全部已选提示词。'), list, primary('完成选择', () => detail(c)));
   }
@@ -502,13 +518,11 @@ window.Studio = (() => {
     const rows = [back(goBack), name.label, text.label, primary('保存提示词', () => {
       if (!name.value() || !text.value()) return toast('请填写名称和内容');
       const entry = { name: name.value(), text: text.input.value };
-      if (p) Object.assign(p, entry); else c.prompts.push({ ...entry, on: true });
-      if (save()) goBack();
+      const saved = p ? saveChange(p, entry) : saveChange(c, { prompts: [...c.prompts, { ...entry, on: true }] });
+      if (saved) goBack();
     })];
     if (p) rows.push(button('删除提示词', 'option danger', () => confirmAction('删除提示词？', p.name, () => {
-      c.prompts = c.prompts.filter(item => p !== item);
-      save();
-      goBack();
+      if (saveChange(c, { prompts: c.prompts.filter(item => p !== item) })) goBack();
     }, goBack)));
     sheet(p ? '编辑提示词' : '新增提示词', ...rows);
   }
@@ -533,8 +547,12 @@ window.Studio = (() => {
       bar(node('strong', '', '模型'), small(`选择模型 · ${c.selected.length}`, () => models(c)), small('拉取模型', () => launch(c, [{}], true))),
       help(c.selected.length ? c.selected.slice(0, 5).join('、') + (c.selected.length > 5 ? '…' : '') : '尚未选择模型'),
       bar(node('strong', '', '提示词'), small('新增', () => editPrompt(c)), small('恢复默认', () => confirmAction('恢复默认提示词？',
-        '将替换此配置的提示词，保留测试记录。', () => { c.prompts = defaults(); save(); detail(c); }, () => detail(c))))];
-    for (const p of c.prompts) rows.push(bar(check(p.name, p.on, on => { p.on = on; count(); }), small('编辑', () => editPrompt(c, p))));
+        '将替换此配置的提示词，保留测试记录。', () => { if (saveChange(c, { prompts: defaults() })) detail(c); }, () => detail(c))))];
+    for (const p of c.prompts) rows.push(bar(check(p.name, p.on, on => {
+      if (!saveChange(p, { on })) return false;
+      count();
+      return true;
+    }), small('编辑', () => editPrompt(c, p))));
     rows.push(help('请求可能消耗额度。只展示原始回复，不自动评分。'), runButton);
     if (lastRun && lastRun.c === c) rows.push(button('查看上轮结果', 'option account', () => results(c, lastRun)));
     sheet('测试配置', ...rows);
@@ -572,6 +590,8 @@ window.Studio = (() => {
     }
     if (b && batch === b) updateProgress(b);
   }
+  const timed = r => Number.isFinite(r.ms) && r.ms >= 0;
+  const elapsed = r => timed(r) ? r.ms + ' ms' : '耗时未知';
   function progress() {
     const b = batch;
     const status = node('strong');
@@ -580,6 +600,8 @@ window.Studio = (() => {
     meter.max = b.tasks.length;
     const remaining = help('');
     remaining.id = 'aiRemaining';
+    const latest = help('');
+    latest.id = 'aiLatest';
     const pause = small('暂停发送', () => {
       if (batch !== b || b.ending) return;
       b.paused = !b.paused;
@@ -592,7 +614,7 @@ window.Studio = (() => {
       b.active.clear();
       end(b, true);
     });
-    sheet(b.fetch ? '拉取模型' : '正在测试', help(b.c.name), status, meter, remaining,
+    sheet(b.fetch ? '拉取模型' : '正在测试', help(b.c.name), status, meter, remaining, latest,
       group('studio-bar ai-controls', pause, stop));
     updateProgress(b);
   }
@@ -605,6 +627,9 @@ window.Studio = (() => {
       $('body').querySelector('progress').value = b.done;
       $('aiRemaining').textContent = `进行中 ${b.active.size} · 未发送 ${b.tasks.length - b.index}` +
         (b.paused && b.active.size ? '，已发出的请求会继续接收结果。' : '');
+      const last = b.items[0];
+      $('aiLatest').hidden = !last;
+      if (last) $('aiLatest').textContent = `最近完成　${last.model} · ${last.title} · ${last.error ? '失败' : '收到回复'} · ${elapsed(last)}`;
       $('aiPause').hidden = b.fetch || b.index === b.tasks.length;
       $('aiPause').textContent = b.paused ? '继续发送' : '暂停发送';
     }
@@ -617,11 +642,11 @@ window.Studio = (() => {
     if (b.fetch) {
       if (response.error || !Array.isArray(response.models)) b.error = response.error || '模型列表无效';
       else {
-        c.models = response.models;
-        c.fetched = Date.now();
-        const available = new Set(allModels(c));
-        c.selected = c.selected.filter(m => available.has(m));
-        save();
+        const available = new Set([...c.manual, ...response.models]);
+        const selected = c.selected.filter(m => available.has(m));
+        if (!saveChange(c, {models:response.models, fetched:Date.now(), selected})) {
+          b.error = '存储空间不足，已保留原模型列表与选择';
+        }
       }
     } else {
       const entry = { ...response, ...task, at: Date.now(), config: c.name, account: accountName(c.account), base: c.base, type: c.type };
@@ -658,57 +683,95 @@ window.Studio = (() => {
     const compatible = r => r.base === c.base && r.type === c.type;
     const renamed = r => r.returned && r.returned !== r.model;
     const retry = rows => launch(c, rows.map(({ model, prompt, title }) => ({ model, prompt, title })));
-    const rows = [bar(back(() => detail(c)), run && small('测试记录', () => results(c))),
-      help(run ? `完成 ${run.done} / ${run.tasks.length} · 失败 ${run.failures}` : `最近 ${items.length} 条 · 最多保留 100 条`),
-      help('返回名称由服务提供，无法证明实际模型。只重试当前显示且地址、协议相同的记录。')];
+    const rows = [bar(back(() => detail(c)), run && small('测试记录', () => results(c)),
+      help(run ? `完成 ${run.done} / ${run.tasks.length}` : `最近 ${items.length} 条 · 最多保留 100 条`)),
+      help('返回名称无法证明实际模型。仅重试当前显示且地址、协议相同的记录。')];
     if (run && run.stopped) rows.push(help(`已发出未收到结果 ${run.index - run.done} · 未发送 ${run.tasks.length - run.index}。已发出的请求仍可能计费。`));
     const actions = bar();
-    const cards = [];
-    const search = field('搜索测试结果', '', 'text', 256);
-    search.input.placeholder = '模型、提示词名称或 HTTP 状态';
-    const filters = bar();
+    const search = field('搜索测试结果', '', 'search', 256);
+    search.input.placeholder = '模型或状态码';
+    search.input.title = '按模型、提示词名称或 HTTP 状态搜索';
+    const order = field('结果排序', 'recent', [['recent','最近完成'], ['fast','耗时最短'], ['slow','耗时最长']]);
+    const filters = node('div', 'ai-filters');
+    const stats = node('div', 'ai-summary');
     const empty = help('没有匹配的测试结果');
-    if (items.length > 1) rows.push(search.label, filters);
-    rows.push(actions);
-    for (const r of items) {
+    const list = node('div', 'ai-results');
+    if (items.length > 1) rows.push(group('ai-search', search.label, order.label), filters, stats);
+    rows.push(actions, empty, list);
+    const cards = items.map(r => {
       const mismatch = renamed(r);
       const details = node('details', 'studio-card');
       const summary = node('summary');
-      summary.append(node('strong', '', r.model + ' · ' + r.title), help(`${r.error ? '失败' : '收到回复'} · ${r.ms || 0} ms · HTTP ${r.http || '—'}`),
+      summary.append(node('strong', '', r.model + ' · ' + r.title), help(`${r.error ? '失败' : '收到回复'} · ${elapsed(r)} · HTTP ${r.http || '—'}`),
         node('b', mismatch ? 'danger' : 'studio-status', `返回模型　${r.returned || '未提供'}${mismatch ? ' · 名称不一致' : ''}`));
-      details.append(summary, help(r.config + ' · ' + r.account), help(r.base + ' · ' + protocolName(r)), help(stamp(r.at)),
-        node('strong', '', '提示词'), node('pre', '', r.prompt));
-      if (r.error) details.append(node('p', 'error', r.error));
-      if (r.answer) details.append(node('strong', '', '原始回复'), node('pre', '', r.answer));
-      if (r.usage) details.append(help('Token　' + Object.entries(r.usage).map(([k, v]) => `${k} ${v}`).join(' · ')));
-      if (compatible(r)) details.append(small('重试此条 · 1 次', () => retry([r])));
+      details.append(summary);
+      // Long prompts and answers only need a DOM copy while the record is open.
+      details.ontoggle = () => {
+        if (!details.open) {
+          if (details.lastChild !== summary) details.lastChild.remove();
+          return;
+        }
+        if (details.lastChild !== summary) return;
+        const content = group('ai-detail', help(r.config + ' · ' + r.account), help(r.base + ' · ' + protocolName(r)), help(stamp(r.at)),
+          node('strong', '', '提示词'), node('pre', '', r.prompt));
+        if (r.error) content.append(node('p', 'error', r.error));
+        if (r.answer) content.append(node('strong', '', '原始回复'), node('pre', '', r.answer));
+        if (r.usage) content.append(help('Token　' + Object.entries(r.usage).map(([k, v]) => `${k} ${v}`).join(' · ')));
+        if (compatible(r)) content.append(small('重试此条 · 1 次', () => retry([r])));
+        details.append(content);
+      };
       details.open = items.length === 1;
-      cards.push(details);
-      rows.push(details);
-    }
-    const modes = [['全部', () => true], ['仅失败', r => r.error], ['名称不一致', renamed]];
+      list.append(details);
+      return details;
+    });
+    order.input.onchange = () => {
+      const sort = order.value();
+      const indices = items.map((_, i) => i);
+      if (sort !== 'recent') indices.sort((i,j) => {
+        const a = items[i], b = items[j];
+        if (!timed(a) || !timed(b)) return Number(timed(b)) - Number(timed(a));
+        return sort === 'fast' ? a.ms - b.ms : b.ms - a.ms;
+      });
+      // Sorting is for display only. It must not reorder or broaden a retry.
+      for (const i of indices) list.append(cards[i]);
+    };
+    const modes = [['全部', () => true], ['仅成功', r => !r.error], ['仅失败', r => r.error], ['名称不一致', renamed]];
     let mode = 0;
     function filterResults() {
       const query = search.value().toLowerCase();
+      const counts = modes.map(() => 0);
       const visible = items.filter((r, i) => {
-        const show = modes[mode][1](r) && [r.model, r.returned, r.title, r.http]
+        const match = !query || [r.model, r.returned, r.title, r.http]
           .some(value => String(value || '').toLowerCase().includes(query));
+        if (match) modes.forEach(([,test], index) => { if (test(r)) counts[index]++; });
+        const show = match && modes[mode][1](r);
         cards[i].hidden = !show;
         return show;
       });
       empty.hidden = !items.length || visible.length > 0;
-      Array.from(filters.children).forEach((b, i) => b.setAttribute('aria-pressed', String(i === mode)));
+      Array.from(filters.children).forEach((b, i) => {
+        b.textContent = modes[i][0] + ' · ' + counts[i];
+        b.setAttribute('aria-pressed', String(i === mode));
+      });
+      const successes = visible.filter(r => !r.error);
+      const times = successes.filter(timed).map(r => r.ms).sort((a,b) => a-b);
+      stats.hidden = !visible.length;
+      stats.textContent = `匹配 ${visible.length} 条 · 成功 ${successes.length} · 失败 ${visible.length - successes.length}`;
+      if (times.length) {
+        const mid = Math.floor(times.length / 2);
+        const median = times.length % 2 ? times[mid] : (times[mid-1] + times[mid]) / 2;
+        stats.append(node('div', '', `成功耗时中位数 ${median} ms（${times.length} 条）`));
+      }
       const failures = visible.filter(r => r.error && compatible(r));
       actions.textContent = '';
       if (failures.length) actions.append(small(`重试失败 · ${failures.length} 次`, () => retry(failures)));
     }
-    modes.forEach(([name, match], i) => filters.append(small(name + ' · ' + items.filter(match).length, () => {
+    modes.forEach((_, i) => filters.append(small('', () => {
       mode = i;
       filterResults();
     })));
     search.input.oninput = filterResults;
     filterResults();
-    rows.push(empty);
     if (!run && items.length) rows.push(button('清空测试记录', 'option danger', () => confirmAction('清空测试记录？', c.name, async () => {
       try { await history(c.id, null); } catch (_) { return toast('清空失败'); }
       if (lastRun && lastRun.c === c) lastRun = null;

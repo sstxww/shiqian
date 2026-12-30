@@ -167,6 +167,133 @@ test('多账号只由本人重登，分开记录登录与余额，关联配置�
   assert.equal((await calls(page)).length, 0);
 });
 
+async function rejectNextStudioWrite(page) {
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'shiqian.studio.v1') {
+        Storage.prototype.setItem = original;
+        throw new DOMException('full', 'QuotaExceededError');
+      }
+      return original.call(this, key, value);
+    };
+  });
+}
+
+test('存储写满后重新保存提示词，只保留一份且请求数准确', async t => {
+  const page = await dashboard(t);
+  await setupAi(page);
+  await press(page, '选择模型 · 0');
+  await page.getByLabel('手动添加模型 ID').fill('sample');
+  await press(page, '添加并选中');
+  await press(page, '完成选择');
+  await press(page, '新增');
+  await page.getByLabel('提示词名称').fill('示例');
+  await page.getByLabel('提示词内容').fill('草稿');
+  await rejectNextStudioWrite(page);
+  await press(page, '保存提示词');
+  assert.match(await page.textContent('#toast'), /未保存/);
+  assert.equal((await studioData(page)).configs[0].prompts.length, 2);
+  await page.getByLabel('提示词内容').fill('最终内容');
+  await press(page, '保存提示词');
+  const prompts = (await studioData(page)).configs[0].prompts;
+  assert.deepEqual(prompts.slice(2).map(p => p.text), ['最终内容']);
+  await press(page, '一键测试 · 3 次请求');
+  await respond(page, 0, {answer:'ok'});
+  await respond(page, 1, {answer:'ok'});
+  await respond(page, 2, {answer:'ok'});
+  assert.deepEqual((await aiCalls(page)).map(r => r.prompt).slice(2), ['最终内容']);
+});
+
+test('存储写满后重试新增账号和测试配置，不重复也不留下未保存的修改', async t => {
+  const page = await dashboard(t);
+  await page.click('.agent-profiles');
+  await press(page, '添加账号');
+  await page.getByLabel('账号昵称').fill('本地示例');
+  await rejectNextStudioWrite(page);
+  await press(page, '保存账号');
+  await press(page, '保存账号');
+  assert.equal((await studioData(page)).profiles.length, 1);
+  await page.click('#close');
+  await page.click('#aiCenter');
+  await press(page, '新建测试配置');
+  await page.getByLabel('配置名称').fill('本地配置');
+  await page.getByLabel('HTTPS Base URL').fill('https://sample.invalid/v1');
+  await rejectNextStudioWrite(page);
+  await press(page, '保存配置');
+  await press(page, '保存配置');
+  assert.equal((await studioData(page)).configs.length, 1);
+  await press(page, '编辑配置');
+  await page.getByLabel('配置名称').fill('不应保留');
+  await rejectNextStudioWrite(page);
+  await press(page, '保存配置');
+  await press(page, '‹ 返回');
+  assert.doesNotMatch(await page.innerText('#body'), /不应保留/);
+  assert.match(await page.innerText('#body'), /本地配置/);
+});
+
+test('存储写满时撤回模型全选、单项勾选和手动添加，保留原请求数', async t => {
+  const page = await dashboard(t);
+  await setupAi(page);
+  await press(page, '拉取模型');
+  await respond(page, 0, {models:['alpha','beta']});
+  await rejectNextStudioWrite(page);
+  await press(page, '全选');
+  assert.equal(await page.locator('.models-list :checked').count(), 0);
+  await rejectNextStudioWrite(page);
+  await page.getByLabel('alpha', {exact:true}).click();
+  assert.equal(await page.locator('.models-list :checked').count(), 0);
+  await page.getByLabel('手动添加模型 ID').fill('sample');
+  await rejectNextStudioWrite(page);
+  await press(page, '添加并选中');
+  assert.equal(await page.getByLabel('手动添加模型 ID').inputValue(), 'sample');
+  assert.equal(await page.locator('.models-list :checked').count(), 0);
+  await press(page, '添加并选中');
+  await press(page, '完成选择');
+  await rejectNextStudioWrite(page);
+  await page.getByLabel('hello').click();
+  assert.equal(await page.getByLabel('hello').isChecked(), true);
+  assert.equal(await page.getByText('一键测试 · 2 次请求').isVisible(), true);
+  assert.deepEqual((await studioData(page)).configs[0].selected, ['sample']);
+  assert.equal((await aiCalls(page)).length, 1);
+});
+
+test('共享窗口关联额度写入失败时仍可选择不关联，保留该账号上次读数', async t => {
+  const page = await dashboard(t);
+  await page.click('.agent-profiles');
+  await press(page, '添加账号');
+  await page.getByLabel('账号昵称').fill('测试账号');
+  await press(page, '保存账号');
+  await press(page, '查额度');
+  await walletReply(page, 17);
+  await press(page, '确认保存到此账号');
+  await press(page, '查额度');
+  await walletReply(page, 33);
+  await rejectNextStudioWrite(page);
+  await press(page, '确认保存到此账号');
+  assert.equal(await page.textContent('#sheetTitle'), '核对网页账号');
+  await press(page, '不关联');
+  assert.equal((await studioData(page)).profiles[0].balance.total, 17);
+  assert.match(await page.innerText('#body'), /\$17\.00/);
+  assert.doesNotMatch(await page.innerText('#body'), /\$33\.00/);
+});
+
+test('账号额度确认写入失败后选择暂不保存，全量查额仍跳过该窗口', async t => {
+  const page = await separateWallets(t);
+  await page.click('.agent-profiles');
+  await page.locator('.studio-card').first().getByText('查额度',{exact:true}).click();
+  await walletReply(page, 66);
+  await rejectNextStudioWrite(page);
+  await press(page, '确认保存到此账号');
+  await press(page, '暂不保存');
+  await page.click('#close');
+  await page.click('#balances');
+  await press(page, '刷新全部额度');
+  assert.equal((await calls(page)).length, 1);
+  assert.deepEqual(await page.locator('.balance-value').allTextContents(), ['—','—']);
+  assert.ok((await studioData(page)).profiles.every(p => !p.webConfirmed && !p.balance));
+});
+
 test('AI 模型选择、提示词、配置和缓存重开保留；更换地址清密钥', async t => {
   const page = await dashboard(t, 320);
   await setupAi(page);
@@ -234,7 +361,13 @@ test('AI 两模型乘两个默认提示词，限制并发、结果按文本显�
   await respond(page, 4, { answer: '23', usage: { total_tokens: 8 } });
   await page.waitForSelector('details');
   assert.equal(await page.locator('details').count(), 4);
+  assert.equal(await page.locator('details pre').count(), 0);
+  const alias = page.locator('details').filter({hasText:'alias'});
+  await alias.locator('summary').click();
+  assert.equal(await alias.locator('pre').last().textContent(), '<img src=x>');
   assert.equal(await page.locator('details img').count(), 0);
+  await page.locator('details summary').first().click();
+  await page.getByText(/total_tokens 8/).waitFor();
   assert.match(await page.textContent('#body'), /未提供/);
   assert.match(await page.textContent('#body'), /名称不一致/);
   assert.match(await page.textContent('#body'), /total_tokens 8/);
@@ -285,8 +418,12 @@ test('AI 每个配置独立保留最新 100 条，重开与清空互不影响', 
   await press(page, '测试记录');
   await page.getByText(/最近 100 条/).waitFor();
   assert.equal(await page.locator('details').count(), 100);
+  assert.equal(await page.locator('details pre').count(), 0);
+  await page.locator('details summary').first().click();
   assert.equal(await page.locator('details').first().locator('pre').last().textContent(), 'reply-102');
+  await page.locator('details summary').last().click();
   assert.equal(await page.locator('details').last().locator('pre').last().textContent(), 'reply-3');
+  assert.equal(await page.locator('details pre').count(), 4);
 });
 
 test('AI 停止丢弃迟到响应，单测只发指定模型，不随签到自动触发', async t => {
@@ -545,6 +682,78 @@ test('额度刷新独立于签到和自动登录，零余额、两类额度、�
   assert.equal(await page.textContent('#count'), '0');
 });
 
+test('窄屏和大字号下查额页显示完整数值、单位和站名，底栏不露出下方金额', async t => {
+  const page = await dashboard(t, 320);
+  await page.setViewportSize({width:320, height:640});
+  await page.evaluate(() => {
+    data.sites[0].name = '本地示例-abcdefghijklmnop';
+    for (const [i, s] of data.sites.entries()) {
+      saveBalance(s, {total:123456789.123456, unit:i % 2 ? '额度' : '$'});
+    }
+    saveBalance(data.sites[1], null, 'network');
+    balanceSheet();
+  });
+  const measures = () => page.evaluate(() => {
+    const panel = $('body'), dock = panel.querySelector('.balance-dock');
+    const fields = panel.querySelectorAll('.balance-line strong,.balance-dock button');
+    return {
+      clipped: [...fields].filter(el => el.scrollWidth > el.clientWidth + 1 ||
+        el.scrollHeight > el.clientHeight + 1).map(el => el.textContent),
+      overflow: panel.scrollWidth - panel.clientWidth,
+      gap: panel.getBoundingClientRect().bottom - dock.getBoundingClientRect().bottom
+    };
+  });
+  for (const scale of [1, 1.5]) {
+    if (scale > 1) await page.evaluate(() => {
+      document.querySelectorAll('.balance-line strong,.balance-dock button').forEach(el => {
+        el.style.fontSize = parseFloat(getComputedStyle(el).fontSize) * 1.5 + 'px';
+      });
+    });
+    const info = await measures();
+    assert.deepEqual(info.clipped, []);
+    assert.equal(info.overflow, 0);
+    assert.ok(Math.abs(info.gap) < 1);
+  }
+  assert.equal(await page.locator('.balance-value').nth(1).textContent(), '123,456,789.123456 额度');
+  await press(page, '隐藏金额');
+  assert.doesNotMatch(await page.textContent('#body'), /123,456/);
+});
+
+test('只重试失败的额度，跳过已有结果、未查、登录、验证、限流与不可用窗口', async t => {
+  const page = await dashboard(t, 320);
+  await page.click('#balances');
+  await press(page, '刷新全部额度');
+  await page.evaluate(() => {
+    for (const status of ['network', 'unknown', 'balance', 'login', 'verify', 'limited', 'isolation', 'skip']) {
+      siteResult(pending.shift(), status, '', status === 'balance' ? {total:0, unit:'$'} : null);
+    }
+  });
+  await press(page, '隐藏金额');
+  await page.reload();
+  await page.click('#balances');
+  const summary = page.locator('.balance-summary');
+  assert.equal(await summary.count(), 1);
+  assert.equal(await summary.textContent(), '已读 1 · 可重试 2 · 待处理 4 · 未查 1');
+  assert.doesNotMatch(await page.textContent('#body'), /\$0/);
+  assert.equal(await page.evaluate(() => document.querySelector('#body').scrollWidth <= document.querySelector('#body').clientWidth), true);
+  await press(page, '只重试失败 · 2');
+  const requests = await calls(page);
+  assert.deepEqual(requests.map(r => r.name), ['星驰公益','casa']);
+  assert.ok(requests.every(r => r.mode === 'balance' && r.checkOnly && !r.autoLogin));
+  await walletReply(page, 123.45);
+  await reply(page, 'network');
+  assert.equal(await summary.textContent(), '已读 2 · 可重试 1 · 待处理 4 · 未查 1');
+  assert.doesNotMatch(await page.textContent('#body'), /123\.45/);
+  await press(page, '只重试失败 · 1');
+  assert.equal((await calls(page)).at(-1).name, 'casa');
+  await walletReply(page, 5);
+  assert.equal(await page.getByText(/只重试失败/).count(), 0);
+  assert.equal(await page.evaluate(() => data.history.length), 0);
+  assert.equal((await calls(page)).length, 3);
+  await press(page, '显示金额');
+  assert.deepEqual((await page.locator('.balance-value').allTextContents()).slice(0,3), ['$123.45', '$5.00', '$0.00']);
+});
+
 test('读余额过程中停止不会丢失已经确认的签到，也不会接收迟到结果', async t => {
   const page = await dashboard(t);
   await page.click('#batch');
@@ -773,6 +982,98 @@ test('查看网页、停止后丢弃迟到和重复回调，提交未确认时�
   assert.equal(await page.textContent('#count'), '5');
 });
 
+test('提交后改同源路径、切换域名再换回，仍只核对原站点直至收到回执', async t => {
+  const page = await dashboard(t);
+  const open = () => page.locator('.identity').first().click();
+  const editUrl = async url => {
+    await page.getByLabel('管理星驰公益').click();
+    await press(page, '编辑站点');
+    await page.getByLabel('签到页地址').fill(url);
+    await press(page, '保存');
+  };
+  await open();
+  assert.equal(await page.evaluate(() => siteSubmitted(pending[0], 'web')), true);
+  await reply(page, 'verify');
+  await editUrl('https://xingchiapi.com/dashboard/');
+  await page.reload();
+  await open();
+  assert.equal((await calls(page)).at(-1).checkOnly, true);
+  assert.equal(await page.evaluate(() => siteSubmitted(pending[0], 'web')), false);
+  await reply(page, 'network');
+  await editUrl('https://other.invalid/dashboard');
+  await open();
+  assert.equal((await calls(page)).at(-1).checkOnly, false);
+  await reply(page, 'done');
+  await editUrl('https://xingchiapi.com/dashboard');
+  await page.reload();
+  await page.click('#batch');
+  assert.equal((await calls(page)).some(r => r.name === '星驰公益'), false);
+  await page.click('#cancel');
+  await open();
+  assert.equal((await calls(page)).at(-1).checkOnly, true);
+  await reply(page, 'done');
+  await page.reload();
+  assert.equal(await page.evaluate(() => awaitingReceipt(data.sites[0])), false);
+  assert.equal(await page.textContent('#count'), '1');
+});
+
+test('提交后意外重开、移除再添加，没有历史也要等原站签到周期结束', async t => {
+  const page = await dashboard(t);
+  for (const name of ['星驰公益', 'ChatflowsAI']) {
+    const entry = page.locator('.item').filter({ hasText: name });
+    await entry.locator('.identity').click();
+    assert.equal(await page.evaluate(() => siteSubmitted(pending[0], 'api')), true);
+    await page.reload();
+    assert.equal(await page.evaluate(() => data.history.length), 0);
+    await entry.locator('.more').click();
+    await press(page, '移除站点');
+    await press(page, '确认移除');
+    await page.reload();
+    await page.click('#add');
+    await page.locator('.template').filter({ hasText: name }).click();
+    await page.reload();
+    await entry.locator('.identity').click();
+    assert.equal((await calls(page))[0].checkOnly, true, name);
+    await page.reload();
+  }
+  const states = () => page.evaluate(() => ['星驰公益', 'ChatflowsAI'].map(name =>
+    awaitingReceipt(data.sites.find(s => s.name === name))));
+  await midnight(page);
+  await foreground(page);
+  assert.deepEqual(await states(), [false, true]);
+  await page.clock.setFixedTime(new Date('2026-12-13T04:00:00Z'));
+  await page.reload();
+  assert.deepEqual(await states(), [false, false]);
+});
+
+test('ChatflowsAI 改到自定义路径后，原中午重置不能被核对、迟到回执或重开延长', async t => {
+  for (const late of [false, true]) {
+    const page = await dashboard(t);
+    await page.clock.setFixedTime(new Date('2026-12-13T03:58:00Z'));
+    const entry = page.locator('.item').filter({hasText:'ChatflowsAI'});
+    await entry.locator('.identity').click();
+    assert.equal(await page.evaluate(() => siteSubmitted(pending[0], 'api')), true);
+    await reply(page, 'unconfirmed');
+    await entry.locator('.more').click();
+    await press(page, '编辑站点');
+    await page.getByLabel('签到页地址').fill('https://ai.chatflowsai.com/other');
+    await press(page, '保存');
+    await page.reload();
+    await entry.locator('.identity').click();
+    assert.equal((await calls(page)).at(-1).checkOnly, true);
+    if (!late) await reply(page, 'unconfirmed');
+    await page.clock.setFixedTime(new Date('2026-12-13T04:00:01Z'));
+    if (late) await reply(page, 'unconfirmed');
+    await foreground(page);
+    await page.evaluate(() => persist());
+    await page.reload();
+    assert.doesNotMatch(await entry.innerText(), /待确认/, 'late=' + late);
+    await entry.locator('.identity').click();
+    assert.equal((await calls(page)).at(-1).checkOnly, false, 'late=' + late);
+    assert.equal(await page.evaluate(() => data.pendingUntil), undefined);
+  }
+});
+
 test('撤销手动记录不会抹去原先的待确认提交，重开仍然只读核对', async t => {
   const page=await dashboard(t);
   await page.click('#batch');
@@ -877,6 +1178,17 @@ test('提交后才出现验证的站点进入清单，返回时只核对，批�
   assert.equal(await page.isHidden('#shade'), true);
   await page.click('#batch');
   assert.equal((await calls(page))[1].checkOnly, false);
+});
+
+test('旧站点明确存有待确认结果但日期字段为空时，升级后仍只核对', async t => {
+  const page = await dashboard(t);
+  await page.evaluate(() => {
+    Object.assign(data.sites[0], {last:'unconfirmed', lastDay:dayKey(), submittedDay:''});
+    persist();
+  });
+  await page.reload();
+  await page.locator('.identity').first().click();
+  assert.equal((await calls(page))[0].checkOnly, true);
 });
 
 test('1.0 存档保留当天提交、已签和自定义站，原生窗口打开失败继续下一个', async t => {
@@ -1219,6 +1531,32 @@ test('AgentRouter A、B 查额各用一个窗口，网页重登也使用对应�
   assert.equal(profiles[1].balance,undefined);
   assert.equal(profiles[0].balance.total,0);
 });
+test('只重试查额失败的已核对账号，保留其他账号数据，停止后忽略迟到回执', async t => {
+  const page = await separateWallets(t);
+  await page.click('.agent-profiles');
+  const a = await linkWallet(page, 0, 10);
+  const b = await linkWallet(page, 1, 20);
+  await page.reload();
+  await page.click('#balances');
+  await press(page, '刷新全部额度');
+  await walletReply(page, 17);
+  await reply(page, 'network');
+  assert.equal(await page.locator('.balance-summary').count(), 1);
+  await press(page, '只重试失败 · 1');
+  const late = (await calls(page)).at(-1);
+  assert.equal(late.webProfile, b);
+  assert.ok(late.checkOnly && !late.autoLogin && late.mode === 'balance');
+  await page.click('#cancel');
+  await page.evaluate(id => siteResult(id, 'balance', '', {total:999,unit:'$'}), late.id);
+  assert.deepEqual(await page.locator('.balance-value').allTextContents(), ['$17.00', '$20.00']);
+  await press(page, '只重试失败 · 1');
+  await reply(page, 'login');
+  assert.deepEqual((await calls(page)).map(r => r.webProfile), [a,b,b,b]);
+  assert.equal(await page.getByText(/只重试失败/).count(), 0);
+  assert.deepEqual(await page.locator('.balance-value').allTextContents(), ['$17.00', '—']);
+  assert.equal(await page.evaluate(() => data.history.length), 0);
+});
+
 test('AgentRouter 一键查额跳过未核对窗口，过期不覆盖其他账号，重置只替换对应窗口',async t=>{
   const page=await separateWallets(t);
   await page.click('.agent-profiles');
@@ -1291,6 +1629,62 @@ test('AI 暂停只拦新请求，返回再继续不重发，停止后不消费�
   assert.doesNotMatch(await page.textContent('#body'),/迟到结果/);
   assert.equal(await page.evaluate(()=>Studio.busy()),false);
 });
+test('AI 按实际耗时排序，成功中位数跟随筛选，未知耗时始终排在最后', async t => {
+  const page = await dashboard(t, 320);
+  await setupAi(page);
+  await press(page, '拉取模型');
+  await respond(page, 0, {models:['a-model','b-model','c-model']});
+  await press(page, '全选');
+  await press(page, '完成选择');
+  await press(page, '一键测试 · 6 次请求');
+  await respond(page, 1, {answer:'首条回复', http:200, ms:0});
+  await respond(page, 2, {error:'接口返回错误', http:200, ms:500});
+  await respond(page, 3, {answer:'长回复'.repeat(10000), http:200, ms:40, returned:'b-alias'});
+  assert.match(await page.innerText('#body'), /最近完成.*b-model.*40 ms/);
+  assert.doesNotMatch(await page.textContent('#body'), /长回复/);
+  await respond(page, 4, {answer:'ok', http:200, ms:20});
+  await respond(page, 5, {error:'暂时不可用', http:503, ms:250});
+  await respond(page, 6, {answer:'无耗时', http:200});
+  await page.waitForSelector('details');
+  const caption = () => page.innerText('.ai-summary');
+  const times = () => page.locator('details:visible summary').evaluateAll(nodes =>
+    nodes.map(n => n.textContent.match(/(\d+ ms|耗时未知)/)?.[0]));
+  assert.equal(await page.locator('details pre').count(), 0);
+  assert.match(await caption(), /匹配 6 条.*成功 4.*失败 2/);
+  assert.match(await caption(), /成功耗时中位数 20 ms.*3 条/);
+  const sort = page.getByLabel('结果排序');
+  await sort.selectOption('fast');
+  assert.deepEqual(await times(), ['0 ms','20 ms','40 ms','250 ms','500 ms','耗时未知']);
+  await sort.selectOption('slow');
+  assert.deepEqual(await times(), ['500 ms','250 ms','40 ms','20 ms','0 ms','耗时未知']);
+  await press(page, '仅成功 · 4');
+  await page.getByLabel('搜索测试结果').fill('b-model');
+  assert.deepEqual(await times(), ['40 ms','20 ms']);
+  assert.match(await caption(), /成功耗时中位数 30 ms.*2 条/);
+  const first = page.locator('details:visible').first();
+  await first.locator('summary').click();
+  await first.locator('pre').last().waitFor();
+  assert.equal((await first.locator('pre').last().textContent()).length, 30000);
+  await first.locator('summary').click();
+  await page.locator('details pre').last().waitFor({state:'detached'});
+  await page.getByLabel('搜索测试结果').fill('503');
+  assert.match(await page.innerText('#body'), /没有匹配/);
+  assert.equal(await page.getByText('全部 · 1').count(), 1);
+  assert.equal(await page.getByText('仅成功 · 0').count(), 1);
+  await press(page, '仅失败 · 1');
+  assert.deepEqual(await times(), ['250 ms']);
+  assert.doesNotMatch(await caption(), /中位数/);
+  assert.equal(await page.evaluate(() => $('body').scrollWidth <= $('body').clientWidth), true);
+  assert.equal((await aiCalls(page)).length, 7);
+  await press(page, '重试失败 · 1 次');
+  const sent = await aiCalls(page);
+  assert.equal(sent[7].model, 'c-model');
+  assert.equal(sent[7].prompt, sent[5].prompt);
+  await respond(page, 7, {answer:'ok', ms:7});
+  await page.waitForSelector('details[open] pre');
+  assert.equal(await page.locator('details pre').last().textContent(), 'ok');
+});
+
 test('AI 结果可筛选和搜索，重试仅发送筛选后的失败项，换协议后禁用历史重试', async t => {
   const page=await dashboard(t,320);
   await setupAi(page);

@@ -76,8 +76,14 @@ try {
     [IO.Compression.ZipFileExtensions]::ExtractToFile($webkit.GetEntry('classes.jar'), "$work/webkit.jar")
     [IO.Compression.ZipFileExtensions]::ExtractToFile($webkit.GetEntry('META-INF/androidx/webkit/webkit/LICENSE.txt'), "$work/webkit-license.txt")
 } finally { $webkit.Dispose() }
+# Git checkouts may use CRLF on Windows. Package the same UTF-8 web assets as an LF checkout.
+Copy-Item -LiteralPath "$main/assets" -Destination "$work/assets" -Recurse
+$utf8 = [Text.UTF8Encoding]::new($false, $true)
 foreach ($asset in @('index.html', 'dashboard.js', 'studio.js', 'style.css', 'checkin.js', 'direct.js', 'balance.js', 'art.js')) {
-    if (-not (Test-Path -LiteralPath "$main/assets/$asset")) { throw "Missing asset: $asset" }
+    $path = "$work/assets/$asset"
+    if (-not (Test-Path -LiteralPath $path)) { throw "Missing asset: $asset" }
+    $text = [IO.File]::ReadAllText($path, $utf8)
+    [IO.File]::WriteAllText($path, $text.Replace("`r`n", "`n"), $utf8)
 }
 # The Windows AAPT2 executable expects relative paths when the project folder contains Chinese characters.
 Push-Location -LiteralPath $PSScriptRoot
@@ -85,7 +91,7 @@ try {
     $relativeFramework = Resolve-Path -Relative -LiteralPath $framework
     Invoke-BuildTool "$tools/aapt2.exe" @('compile', '--dir', 'app\src\main\res', '-o', "$relativeWork\res.zip")
     Invoke-BuildTool "$tools/aapt2.exe" @('link', '-o', "$relativeWork\raw.apk", '--manifest',
-        $manifestPath, '-I', $relativeFramework, '-A', 'app\src\main\assets', "$relativeWork\res.zip")
+        $manifestPath, '-I', $relativeFramework, '-A', "$relativeWork\assets", "$relativeWork\res.zip")
 } finally { Pop-Location }
 Invoke-BuildTool "$JavaRoot/bin/javac.exe" (@('-encoding', 'UTF-8', '-source', '8', '-target', '8',
     '-Xlint:-options', '-bootclasspath', "$tools/core-lambda-stubs.jar;$framework",
@@ -96,8 +102,12 @@ Invoke-BuildTool $java @('-cp', "$tools/lib/d8.jar", 'com.android.tools.r8.D8',
 
 $apk = [IO.Compression.ZipFile]::Open("$work/raw.apk", [IO.Compression.ZipArchiveMode]::Update)
 try {
-    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk, "$work/dex/classes.dex", 'classes.dex') | Out-Null
-    [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk, "$work/webkit-license.txt", 'META-INF/androidx/webkit/webkit/LICENSE.txt') | Out-Null
+    # Match aapt2's fixed timestamp so a fresh build directory cannot change the signed APK.
+    $stamp = $apk.GetEntry('AndroidManifest.xml').LastWriteTime
+    $dexEntry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk, "$work/dex/classes.dex", 'classes.dex')
+    $dexEntry.LastWriteTime = $stamp
+    $licenseEntry = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($apk, "$work/webkit-license.txt", 'META-INF/androidx/webkit/webkit/LICENSE.txt')
+    $licenseEntry.LastWriteTime = $stamp
 } finally { $apk.Dispose() }
 Push-Location -LiteralPath $PSScriptRoot
 try {
